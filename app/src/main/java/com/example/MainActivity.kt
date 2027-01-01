@@ -66,6 +66,10 @@ fun LyricCutApp(
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val saveCount by viewModel.saveCount.collectAsStateWithLifecycle()
     val translationBanner by viewModel.translationBanner.collectAsStateWithLifecycle()
+    val regroupBanner by viewModel.regroupBanner.collectAsStateWithLifecycle()
+    val isMultiSelectMode by viewModel.isMultiSelectMode.collectAsStateWithLifecycle()
+    val selectedLineIds by viewModel.selectedLineIds.collectAsStateWithLifecycle()
+    val regroupFeedback by viewModel.regroupFeedback.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val savedProjects by viewModel.savedProjects.collectAsStateWithLifecycle()
     val hasSavedKey by viewModel.hasSavedKey.collectAsStateWithLifecycle()
@@ -141,6 +145,10 @@ fun LyricCutApp(
                             durationMs = durationMs,
                             displayMode = displayMode,
                             translationBanner = translationBanner,
+                            regroupBanner = regroupBanner,
+                            regroupFeedback = regroupFeedback,
+                            isMultiSelectMode = isMultiSelectMode,
+                            selectedLineIds = selectedLineIds,
                             canUndo = canUndo,
                             saveCount = saveCount,
                             timingTarget = timingTarget,
@@ -151,6 +159,13 @@ fun LyricCutApp(
                             onNext = viewModel::openTrimScreen,
                             onOpenSettings = viewModel::openSettings,
                             onRetryTranslation = viewModel::retryTranslation,
+                            onRegroupLines = viewModel::regroupCurrentSong,
+                            onDismissRegroupBanner = viewModel::dismissRegroupBanner,
+                            onConsumeRegroupFeedback = viewModel::consumeRegroupFeedback,
+                            onEnterMultiSelect = viewModel::enterMultiSelectMode,
+                            onExitMultiSelect = viewModel::exitMultiSelectMode,
+                            onToggleLineSelection = viewModel::toggleLineSelection,
+                            onJoinSelectedLines = viewModel::joinSelectedLines,
                             onTogglePlay = viewModel.playback::togglePlayPause,
                             onSeek = viewModel.playback::seekTo,
                             onDisplayModeChange = viewModel::setDisplayMode,

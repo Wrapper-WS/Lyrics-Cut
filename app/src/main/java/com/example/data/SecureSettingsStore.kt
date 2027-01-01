@@ -23,7 +23,7 @@ class SecureSettingsStore(context: Context) {
     val keepHistory: StateFlow<Boolean> = _keepHistory.asStateFlow()
 
     private val _videoStyle = MutableStateFlow(
-        VideoStyle.fromId(prefs.getString(KEY_VIDEO_STYLE, VideoStyle.CLASSIC_BLACK.id))
+        VideoStyle.fromId(prefs.getString(KEY_VIDEO_STYLE, VideoStyle.DEFAULT.id))
     )
     val videoStyle: StateFlow<VideoStyle> = _videoStyle.asStateFlow()
 

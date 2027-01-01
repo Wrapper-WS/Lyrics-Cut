@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -30,7 +32,8 @@ data class VideoProjectEntity(
     val trimEndMs: Long,
     val videoStyleId: String,
     val exportedVideoUri: String?,
-    val waveformJson: String
+    val waveformJson: String,
+    val heardWordsJson: String = "[]"
 )
 
 @Dao
@@ -54,7 +57,7 @@ interface VideoProjectDao {
     suspend fun deleteAll()
 }
 
-@Database(entities = [VideoProjectEntity::class], version = 1, exportSchema = false)
+@Database(entities = [VideoProjectEntity::class], version = 2, exportSchema = false)
 abstract class LyricCutDatabase : RoomDatabase() {
     abstract fun projectDao(): VideoProjectDao
 
@@ -62,13 +65,22 @@ abstract class LyricCutDatabase : RoomDatabase() {
         @Volatile
         private var instance: LyricCutDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE video_projects ADD COLUMN heardWordsJson TEXT NOT NULL DEFAULT '[]'")
+            }
+        }
+
         fun getInstance(context: Context): LyricCutDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     LyricCutDatabase::class.java,
                     "lyriccut.db"
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
     }
 }
@@ -106,7 +118,8 @@ class ProjectRepository(private val dao: VideoProjectDao) {
         trimEndMs = trimEndMs,
         videoStyleId = videoStyle.id,
         exportedVideoUri = exportedVideoUri,
-        waveformJson = encodeWaveform(waveform)
+        waveformJson = encodeWaveform(waveform),
+        heardWordsJson = encodeHeardWords(heardWords)
     )
 
     private fun VideoProjectEntity.toDomain(): VideoProject = VideoProject(
@@ -123,7 +136,8 @@ class ProjectRepository(private val dao: VideoProjectDao) {
         trimEndMs = trimEndMs,
         videoStyle = VideoStyle.fromId(videoStyleId),
         exportedVideoUri = exportedVideoUri,
-        waveform = decodeWaveform(waveformJson)
+        waveform = decodeWaveform(waveformJson),
+        heardWords = decodeHeardWords(heardWordsJson)
     )
 
     private fun encodeLyrics(lines: List<LyricLine>): String {
@@ -176,5 +190,38 @@ class ProjectRepository(private val dao: VideoProjectDao) {
     private fun decodeWaveform(json: String): List<Float> = runCatching {
         val arr = JSONArray(json)
         List(arr.length()) { i -> arr.optDouble(i, 0.25).toFloat() }
+    }.getOrDefault(emptyList())
+
+    private fun encodeHeardWords(words: List<HeardWord>): String {
+        if (words.isEmpty()) return "[]"
+        val arr = JSONArray()
+        words.forEach { word ->
+            arr.put(
+                JSONObject()
+                    .put("t", word.text)
+                    .put("s", word.startMs)
+                    .put("e", word.endMs)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeHeardWords(json: String): List<HeardWord> = runCatching {
+        val arr = JSONArray(json)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val text = obj.optString("t").trim()
+                if (text.isNotEmpty()) {
+                    add(
+                        HeardWord(
+                            text = text,
+                            startMs = obj.optLong("s", 0L),
+                            endMs = obj.optLong("e", 0L)
+                        )
+                    )
+                }
+            }
+        }
     }.getOrDefault(emptyList())
 }

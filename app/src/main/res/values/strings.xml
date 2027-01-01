@@ -72,6 +72,14 @@
     <string name="fix_translating_one">Translating 1 line to English</string>
     <string name="fix_translating_many">Translating %1$d lines to English</string>
     <string name="fix_try_again">Try again</string>
+    <string name="fix_regroup_lines">Regroup lines</string>
+    <string name="fix_regroup_needs_key">Add your Google AI key in Settings to regroup lines with AI.</string>
+    <string name="fix_select">Select</string>
+    <string name="fix_join_lines">Join lines</string>
+    <string name="fix_selected_count">%1$d selected</string>
+    <string name="fix_select_hint">Tap lines to join</string>
+    <string name="fix_select_adjacent_hint">Pick lines next to each other</string>
+    <string name="fix_joined_many_toast">Joined %1$d lines</string>
 
     <!-- Change timing modal -->
     <string name="timing_title">When this line appears</string>
@@ -97,6 +105,9 @@
     <string name="trim_range_hint">Drag the yellow handles or slide the selection (5–59 sec)</string>
     <string name="trim_preview">Preview</string>
     <string name="trim_pause">Pause</string>
+    <string name="trim_play_cd">Play</string>
+    <string name="trim_pause_cd">Pause</string>
+    <string name="trim_download_cd">Download video</string>
     <string name="trim_export">Export short</string>
     <string name="trim_exporting_title">Making your short</string>
     <string name="trim_exporting_body">Putting your lyrics and music together. You can turn off the screen while it finishes.</string>
@@ -146,9 +157,9 @@
     <string name="settings_keep_history">Keep my history</string>
     <string name="settings_keep_history_sub">Turn off to stop saving past videos</string>
     <string name="settings_video_style">Video style</string>
-    <string name="settings_style_classic">Classic black</string>
-    <string name="settings_style_charcoal">Warm charcoal</string>
-    <string name="settings_style_midnight">Midnight blue</string>
+    <string name="settings_style_dialog_title">Video font</string>
+    <string name="settings_font_sample_main">Your lyrics look like this</string>
+    <string name="settings_font_sample_next">Next line fades in below</string>
     <string name="settings_key_help_title">How to get a key</string>
     <string name="settings_key_help_step1">1. Open Google AI Studio in your browser.</string>
     <string name="settings_key_help_step2">2. Sign in with your Google account.</string>
@@ -156,5 +167,4 @@
     <string name="settings_key_help_step4">4. Come back here, paste it in the box, and tap Save key.</string>
     <string name="settings_key_help_open">Open Google AI Studio</string>
     <string name="settings_key_help_close">Close</string>
-    <string name="settings_style_dialog_title">Choose a video style</string>
 </resources>

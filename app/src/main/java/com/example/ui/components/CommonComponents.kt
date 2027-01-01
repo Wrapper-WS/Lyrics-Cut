@@ -69,24 +69,33 @@ fun FloatingCircleIconButton(
     containerColor: Color = LyricSurface,
     iconTint: Color = LyricTextPrimary,
     elevation: Dp = 4.dp,
+    visualSize: Dp = 48.dp,
+    iconSize: Dp = 22.dp,
     testTag: String = ""
 ) {
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = containerColor,
-        shadowElevation = elevation,
+    val touchSize = if (visualSize > 48.dp) visualSize else 48.dp
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(48.dp)
+            .size(touchSize)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
             .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier)
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = iconTint,
-                modifier = Modifier.size(22.dp)
-            )
+        Surface(
+            shape = CircleShape,
+            color = containerColor,
+            shadowElevation = elevation,
+            modifier = Modifier.size(visualSize)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = iconTint,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
         }
     }
 }
@@ -191,14 +200,15 @@ fun LyricPreviewStage(
     trimStartMs: Long = 0L
 ) {
     val context = LocalContext.current
-    val paints = remember(context) { LyricVideoRenderer.Paints(context) }
-    val spec = remember(title, artist, lyrics, displayMode, trimStartMs) {
+    val paints = remember(context, videoStyle) { LyricVideoRenderer.Paints(context, videoStyle) }
+    val spec = remember(title, artist, lyrics, displayMode, trimStartMs, videoStyle) {
         VideoRenderSpec(
             title = title,
             artist = artist,
             lyrics = lyrics,
             displayMode = displayMode,
-            trimStartMs = trimStartMs
+            trimStartMs = trimStartMs,
+            videoStyle = videoStyle
         )
     }
 

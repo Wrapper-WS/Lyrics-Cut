@@ -30,12 +30,28 @@ data class OnlineLyricsMatch(
 )
 
 sealed interface AiLyricsResult {
-    data class Success(val lines: List<LyricLine>) : AiLyricsResult
+    data class Success(
+        val lines: List<LyricLine>,
+        val heardWords: List<HeardWord> = emptyList()
+    ) : AiLyricsResult
     data class Failure(
         val title: String,
         val message: String,
         val isAuthError: Boolean = false
     ) : AiLyricsResult
+}
+
+sealed interface RegroupOutcome {
+    data class Success(
+        val lines: List<LyricLine>,
+        val heardWords: List<HeardWord>,
+        val usedFallback: Boolean
+    ) : RegroupOutcome
+    data class Failure(
+        val title: String,
+        val message: String,
+        val isAuthError: Boolean = false
+    ) : RegroupOutcome
 }
 
 sealed interface TranslationOutcome {
@@ -213,7 +229,7 @@ class LyricsService {
                 )
             }
 
-            // 3. Align LRCLIB plain words or group heard words into short lines
+            // 3. Align LRCLIB plain words OR ask Gemini Flash to group pure AI-heard words into lyric lines
             val lines = if (!referenceWordsOnly.isNullOrBlank()) {
                 onStatus("Matching your words to the music")
                 LyricAlignment.alignWordsToLines(
@@ -222,8 +238,26 @@ class LyricsService {
                     durationMs = durationMs
                 )
             } else {
-                onStatus("Grouping words into short lines")
-                LyricAlignment.groupHeardWordsIntoLines(heardWords)
+                onStatus("Grouping words into lyric lines")
+                val grouped = groupHeardWordsWithFlash(
+                    apiKey = cleanKey,
+                    fileUri = fileInfo.uri,
+                    mimeType = fileInfo.mimeType,
+                    heardWords = heardWords,
+                    title = "",
+                    artist = ""
+                )
+                when (grouped) {
+                    is FlashGroupingOutcome.Grouped -> grouped.lines
+                    is FlashGroupingOutcome.InvalidOrUnavailable -> {
+                        Log.w(TAG, "Falling back to pause grouping after transcription: ${grouped.reason}")
+                        LyricAlignment.groupHeardWordsIntoLines(heardWords)
+                    }
+                    is FlashGroupingOutcome.AuthError -> {
+                        Log.w(TAG, "Auth error during Flash grouping; falling back to pause grouping")
+                        LyricAlignment.groupHeardWordsIntoLines(heardWords)
+                    }
+                }
             }
 
             if (lines.isEmpty()) {
@@ -232,7 +266,7 @@ class LyricsService {
                     message = "We could not hear any lyrics in this song. Tap Try again or paste the words yourself."
                 )
             } else {
-                AiLyricsResult.Success(lines)
+                AiLyricsResult.Success(lines = lines, heardWords = heardWords)
             }
         } catch (ex: IOException) {
             Log.e(TAG, "Network error during transcription", ex)
@@ -251,6 +285,328 @@ class LyricsService {
                 deleteUploadedFileSilently(cleanKey, uploadedFileName)
             }
         }
+    }
+
+    /**
+     * Regroups an existing song's words into lyric-sheet lines using the latest stable Gemini Flash model.
+     * Uses exact saved heardWords when available, or estimates word timestamps from existing lines.
+     * Uploads audio when present, retries once if range validation fails, and falls back to pause grouping.
+     */
+    suspend fun regroupExistingLines(
+        apiKey: String,
+        audioFile: File?,
+        title: String,
+        artist: String,
+        existingWords: List<HeardWord>,
+        existingLines: List<LyricLine>,
+        onStatus: (String) -> Unit
+    ): RegroupOutcome = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext RegroupOutcome.Failure(
+                title = "Google AI key needed",
+                message = "Add your Google AI key in Settings to regroup lines with AI.",
+                isAuthError = true
+            )
+        }
+
+        val words = existingWords.ifEmpty {
+            LyricAlignment.buildEstimatedWordsFromLines(existingLines)
+        }
+        if (words.size <= 1) {
+            return@withContext RegroupOutcome.Success(
+                lines = existingLines,
+                heardWords = words,
+                usedFallback = false
+            )
+        }
+
+        var uploadedFileName: String? = null
+        var fileUri: String? = null
+        var mimeType: String? = null
+
+        try {
+            if (audioFile != null && audioFile.exists() && audioFile.length() > 0L) {
+                onStatus("Uploading your song")
+                val detectedMime = audioMimeType(audioFile)
+                val uploaded = uploadAudioFile(cleanKey, audioFile, detectedMime)
+                if (uploaded is UploadOutcome.Failure) {
+                    if (uploaded.error.isAuthError) {
+                        return@withContext RegroupOutcome.Failure(
+                            title = uploaded.error.title,
+                            message = uploaded.error.message,
+                            isAuthError = true
+                        )
+                    }
+                    return@withContext RegroupOutcome.Failure(
+                        title = uploaded.error.title,
+                        message = uploaded.error.message
+                    )
+                }
+                val fileInfo = uploaded as UploadOutcome.Success
+                uploadedFileName = fileInfo.name
+                val activeError = waitUntilFileActive(cleanKey, fileInfo.name, fileInfo.state)
+                if (activeError != null) {
+                    return@withContext RegroupOutcome.Failure(
+                        title = activeError.title,
+                        message = activeError.message,
+                        isAuthError = activeError.isAuthError
+                    )
+                }
+                fileUri = fileInfo.uri
+                mimeType = fileInfo.mimeType
+            }
+
+            onStatus("Grouping words into lyric lines")
+            when (
+                val grouped = groupHeardWordsWithFlash(
+                    apiKey = cleanKey,
+                    fileUri = fileUri,
+                    mimeType = mimeType,
+                    heardWords = words,
+                    title = title,
+                    artist = artist
+                )
+            ) {
+                is FlashGroupingOutcome.Grouped -> RegroupOutcome.Success(
+                    lines = grouped.lines,
+                    heardWords = words,
+                    usedFallback = false
+                )
+                is FlashGroupingOutcome.AuthError -> RegroupOutcome.Failure(
+                    title = grouped.error.title,
+                    message = grouped.error.message,
+                    isAuthError = true
+                )
+                is FlashGroupingOutcome.InvalidOrUnavailable -> {
+                    Log.w(TAG, "Regroup falling back to pause grouping: ${grouped.reason}")
+                    RegroupOutcome.Success(
+                        lines = LyricAlignment.groupHeardWordsIntoLines(words),
+                        heardWords = words,
+                        usedFallback = true
+                    )
+                }
+            }
+        } catch (ex: UnknownHostException) {
+            RegroupOutcome.Failure("No internet connection", "Check your connection and tap Try again.")
+        } catch (ex: ConnectException) {
+            RegroupOutcome.Failure("No internet connection", "Check your connection and tap Try again.")
+        } catch (ex: SocketTimeoutException) {
+            RegroupOutcome.Failure("No internet connection", "That took too long. Check your connection and tap Try again.")
+        } catch (ex: Exception) {
+            Log.e(TAG, "Regroup failed", ex)
+            RegroupOutcome.Failure("Could not regroup right now", "Tap Try again in a moment.")
+        } finally {
+            if (!uploadedFileName.isNullOrBlank()) {
+                deleteUploadedFileSilently(cleanKey, uploadedFileName)
+            }
+        }
+    }
+
+    private sealed interface FlashGroupingOutcome {
+        data class Grouped(val lines: List<LyricLine>) : FlashGroupingOutcome
+        data class AuthError(val error: AiLyricsResult.Failure) : FlashGroupingOutcome
+        data class InvalidOrUnavailable(val reason: String) : FlashGroupingOutcome
+    }
+
+    /**
+     * Calls the latest stable Gemini Flash model with audio (when available) + numbered word list
+     * and timestamps. Asks for structured firstWord/lastWord ranges only, checks every word is
+     * used exactly once in order, retries once on failure, and otherwise reports fallback.
+     */
+    private fun groupHeardWordsWithFlash(
+        apiKey: String,
+        fileUri: String?,
+        mimeType: String?,
+        heardWords: List<HeardWord>,
+        title: String,
+        artist: String
+    ): FlashGroupingOutcome {
+        val discovered = resolveLatestStableFlashModel(apiKey)
+        if (discovered is ModelDiscoveryOutcome.AuthFailure) {
+            return FlashGroupingOutcome.AuthError(discovered.error)
+        }
+
+        val candidateModels = buildList {
+            if (discovered is ModelDiscoveryOutcome.Found) add(discovered.modelId)
+            add(ModelConfig.TRANSLATE_MODEL)
+            add(ModelConfig.TRANSLATE_FALLBACK_MODEL)
+        }.distinct()
+
+        val numberedWords = buildString {
+            heardWords.forEachIndexed { idx, w ->
+                val startSec = formatSecondsOneDecimal(w.startMs)
+                val endSec = formatSecondsOneDecimal(w.endMs)
+                append(idx + 1)
+                append(" [")
+                append(startSec)
+                append("s-")
+                append(endSec)
+                append("s] ")
+                appendLine(w.text.trim())
+            }
+        }
+
+        val songContext = if (title.isNotBlank()) {
+            "Song: \"$title\"${if (artist.isNotBlank()) " by $artist" else ""}\n"
+        } else ""
+
+        fun buildPrompt(retryReason: String?): String = buildString {
+            append(songContext)
+            if (retryReason != null) {
+                appendLine("Your previous answer failed validation: $retryReason")
+                appendLine("Fix the word numbering so every word from 1 to ${heardWords.size} is covered strictly once and in order.")
+                appendLine()
+            }
+            if (!fileUri.isNullOrBlank()) {
+                appendLine("Listen to the attached song audio and read the numbered list of heard words with their timestamps below.")
+            } else {
+                appendLine("Read the numbered list of heard words with their timestamps below.")
+            }
+            appendLine("Group these words into lyric lines the way a clean lyric sheet would: one complete phrase or sung sentence per line, guided by meaning, rhyme, breaths, and pauses.")
+            appendLine("Aim for 4 to 10 words per line.")
+            appendLine("Do not leave a single word alone on its own line unless there is a clear long pause around it; otherwise join it to its neighbor.")
+            appendLine("CRITICAL: Do NOT add, remove, change, or reorder words.")
+            appendLine("Return ONLY the 1-based inclusive firstWord and lastWord number of each line inside \"lines\".")
+            appendLine("The first line must start at firstWord=1, each next line must start at previous lastWord+1, and the final line must end at lastWord=${heardWords.size}.")
+            appendLine()
+            appendLine("Numbered heard words (1 to ${heardWords.size}):")
+            append(numberedWords)
+        }
+
+        val schema = JSONObject()
+            .put("type", "OBJECT")
+            .put(
+                "properties",
+                JSONObject().put(
+                    "lines",
+                    JSONObject()
+                        .put("type", "ARRAY")
+                        .put(
+                            "items",
+                            JSONObject()
+                                .put("type", "OBJECT")
+                                .put(
+                                    "properties",
+                                    JSONObject()
+                                        .put("firstWord", JSONObject().put("type", "INTEGER"))
+                                        .put("lastWord", JSONObject().put("type", "INTEGER"))
+                                )
+                                .put("required", JSONArray().put("firstWord").put("lastWord"))
+                        )
+                )
+            )
+            .put("required", JSONArray().put("lines"))
+
+        var lastFailureReason = "No grouping response"
+
+        // Up to 2 attempts: initial + 1 retry if the word-range check fails
+        for (attempt in 0..1) {
+            val promptText = buildPrompt(if (attempt == 0) null else lastFailureReason)
+            var gotResponseToValidate = false
+
+            for (model in candidateModels) {
+                val parts = JSONArray().apply {
+                    if (!fileUri.isNullOrBlank() && !mimeType.isNullOrBlank()) {
+                        put(
+                            JSONObject().put(
+                                "fileData",
+                                JSONObject()
+                                    .put("mimeType", mimeType)
+                                    .put("fileUri", fileUri)
+                            )
+                        )
+                    }
+                    put(JSONObject().put("text", promptText))
+                }
+
+                val bodyObj = JSONObject()
+                    .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                    .put(
+                        "generationConfig",
+                        JSONObject()
+                            .put("responseMimeType", "application/json")
+                            .put("responseSchema", schema)
+                            .put("maxOutputTokens", 8192)
+                    )
+
+                val req = Request.Builder()
+                    .url("${ModelConfig.GEMINI_BASE_URL}/v1beta/models/$model:generateContent")
+                    .header("x-goog-api-key", apiKey)
+                    .post(bodyObj.toString().toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+
+                val callOutcome = try {
+                    httpClient.newCall(req).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            val mapped = mapHttpError(resp.code, "Group $model")
+                            if (mapped.isAuthError) {
+                                cachedFlashModel = null
+                                return FlashGroupingOutcome.AuthError(mapped)
+                            }
+                            lastFailureReason = "HTTP ${resp.code} from $model"
+                            return@use null
+                        }
+                        gotResponseToValidate = true
+                        val parsedRanges = parseWordRangesResponse(raw)
+                        if (parsedRanges == null) {
+                            lastFailureReason = "Could not read structured line ranges."
+                            return@use WordRangeValidation.Invalid(lastFailureReason)
+                        }
+                        LyricAlignment.validateAndBuildLinesFromRanges(heardWords, parsedRanges)
+                    }
+                } catch (ex: Exception) {
+                    Log.w(TAG, "Grouping call failed on $model (attempt ${attempt + 1})", ex)
+                    lastFailureReason = ex.message ?: "Request failed"
+                    null
+                }
+
+                if (callOutcome is WordRangeValidation.Valid) {
+                    return FlashGroupingOutcome.Grouped(callOutcome.lines)
+                }
+                if (callOutcome is WordRangeValidation.Invalid) {
+                    lastFailureReason = callOutcome.reason
+                    Log.w(TAG, "Grouping validation failed (attempt ${attempt + 1}) on $model: $lastFailureReason")
+                    break // Retry once with the validation feedback
+                }
+            }
+
+            if (!gotResponseToValidate && attempt == 0) {
+                return FlashGroupingOutcome.InvalidOrUnavailable(lastFailureReason)
+            }
+        }
+
+        return FlashGroupingOutcome.InvalidOrUnavailable(lastFailureReason)
+    }
+
+    private fun parseWordRangesResponse(rawJson: String): List<WordRange>? = runCatching {
+        val root = JSONObject(rawJson)
+        val candidates = root.optJSONArray("candidates") ?: return null
+        val contentParts = candidates.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?: return null
+        val text = buildString {
+            for (i in 0 until contentParts.length()) {
+                append(contentParts.optJSONObject(i)?.optString("text").orEmpty())
+            }
+        }.trim()
+        if (text.isEmpty()) return null
+
+        val arr = JSONObject(text).optJSONArray("lines") ?: return null
+        buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: return null
+                if (!obj.has("firstWord") || !obj.has("lastWord")) return null
+                add(WordRange(firstWord = obj.getInt("firstWord"), lastWord = obj.getInt("lastWord")))
+            }
+        }
+    }.getOrNull()
+
+    private fun formatSecondsOneDecimal(ms: Long): String {
+        val tenths = (ms.coerceAtLeast(0L) / 100.0).roundToInt()
+        return "${tenths / 10}.${tenths % 10}"
     }
 
     /**

@@ -12,11 +12,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,12 +23,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -147,11 +148,11 @@ fun TrimExportScreen(
                 .align(Alignment.Center)
                 .padding(horizontal = 16.dp)
         ) {
-            // Top bar
+            // Compact top bar (18sp title, 40dp visual back button with 48dp touch target)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 14.dp)
+                    .padding(top = 6.dp, bottom = 6.dp)
             ) {
                 FloatingCircleIconButton(
                     icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
@@ -160,25 +161,37 @@ fun TrimExportScreen(
                     containerColor = LyricDarkButton,
                     iconTint = Color.White,
                     elevation = 0.dp,
+                    visualSize = 40.dp,
+                    iconSize = 20.dp,
                     testTag = "trim_back_button",
                     modifier = Modifier.align(Alignment.CenterStart)
                 )
                 Text(
                     text = stringResource(R.string.trim_title),
-                    style = LyricTextStyles.topBarTitle,
+                    style = LyricTextStyles.topBarTitle.copy(
+                        fontSize = 18.sp,
+                        lineHeight = 22.sp
+                    ),
                     color = Color.White,
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
 
-            // Tall 9:16 video preview ABOVE the trim bar
-            Box(
+            // 9:16 preview takes all remaining height while strictly preserving its 9:16 shape
+            BoxWithConstraints(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(vertical = 6.dp)
+                    .padding(vertical = 4.dp)
             ) {
+                val aspectRatio = 9f / 16f
+                val previewModifier = if (maxHeight * aspectRatio <= maxWidth) {
+                    Modifier.size(width = maxHeight * aspectRatio, height = maxHeight)
+                } else {
+                    Modifier.size(width = maxWidth, height = maxWidth / aspectRatio)
+                }
+
                 LyricPreviewStage(
                     lyrics = project.lyrics,
                     currentPositionMs = previewPosition,
@@ -187,21 +200,19 @@ fun TrimExportScreen(
                     title = project.title,
                     artist = project.artist,
                     trimStartMs = project.trimStartMs,
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)
-                        .clip(RoundedCornerShape(24.dp))
+                    modifier = previewModifier
+                        .clip(RoundedCornerShape(20.dp))
                         .border(
                             width = 1.dp,
                             color = Color.White.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(24.dp)
+                            shape = RoundedCornerShape(20.dp)
                         )
                 )
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Trim bar BELOW the 9:16 video and ABOVE the buttons
+            // Compact 48dp trim bar BELOW the 9:16 video
             WaveformTrimmer(
                 waveform = waveform,
                 durationMs = safeDuration,
@@ -213,9 +224,9 @@ fun TrimExportScreen(
                 onRangeCommit = onTrimCommit
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // Start / Selected Length / End row
+            // Start / Length / End on one compact single row (12sp labels, 14sp values)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -227,83 +238,71 @@ fun TrimExportScreen(
                     label = stringResource(R.string.trim_start_label),
                     value = formatTime(project.trimStartMs),
                     valueColor = Color.White,
-                    horizontalAlignment = Alignment.Start,
                     testTag = "trim_start_time"
                 )
                 TrimTimeStat(
                     label = stringResource(R.string.trim_length_label),
                     value = stringResource(R.string.trim_duration_label, selectedSeconds),
                     valueColor = LyricTrimYellow,
-                    horizontalAlignment = Alignment.CenterHorizontally,
                     testTag = "trim_length_label"
                 )
                 TrimTimeStat(
                     label = stringResource(R.string.trim_end_label),
                     value = formatTime(safeTrimEnd),
                     valueColor = Color.White,
-                    horizontalAlignment = Alignment.End,
                     testTag = "trim_end_time"
                 )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            Text(
-                text = stringResource(R.string.trim_range_hint),
-                style = LyricTextStyles.smallRegular,
-                color = Color.White.copy(alpha = 0.56f),
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            // Bottom action buttons: Preview and Export short
+            // Two 56dp round icon buttons: Play/Pause left, Download (purple) right
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 18.dp)
+                    .padding(start = 24.dp, end = 24.dp, bottom = 14.dp)
             ) {
                 Surface(
                     onClick = onTogglePreview,
-                    shape = RoundedCornerShape(50),
+                    shape = CircleShape,
                     color = LyricDarkButton,
                     modifier = Modifier
-                        .weight(1f)
-                        .height(54.dp)
+                        .size(56.dp)
                         .testTag("trim_preview_button")
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isPlaying) {
-                                stringResource(R.string.trim_pause)
+                            contentDescription = if (isPlaying) {
+                                stringResource(R.string.trim_pause_cd)
                             } else {
-                                stringResource(R.string.trim_preview)
+                                stringResource(R.string.trim_play_cd)
                             },
-                            style = LyricTextStyles.uiSemiBold,
-                            color = Color.White
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                 }
 
-                PillPrimaryButton(
-                    text = stringResource(R.string.trim_export),
+                Surface(
                     onClick = startExportWithNotificationCheck,
-                    testTag = "trim_export_button",
+                    shape = CircleShape,
+                    color = LyricAccent,
                     modifier = Modifier
-                        .weight(1f)
-                        .height(54.dp)
-                )
+                        .size(56.dp)
+                        .testTag("trim_export_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Download,
+                            contentDescription = stringResource(R.string.trim_download_cd),
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -323,19 +322,30 @@ private fun TrimTimeStat(
     label: String,
     value: String,
     valueColor: Color,
-    horizontalAlignment: Alignment.Horizontal,
     testTag: String
 ) {
-    Column(horizontalAlignment = horizontalAlignment) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
         Text(
             text = label,
-            style = LyricTextStyles.smallRegular,
-            color = Color.White.copy(alpha = 0.55f)
+            style = LyricTextStyles.smallRegular.copy(
+                fontSize = 12.sp,
+                lineHeight = 15.sp
+            ),
+            color = Color.White.copy(alpha = 0.55f),
+            maxLines = 1
         )
         Text(
             text = value,
-            style = LyricTextStyles.uiSemiBold.copy(fontFeatureSettings = "tnum"),
+            style = LyricTextStyles.uiSemiBold.copy(
+                fontSize = 14.sp,
+                lineHeight = 17.sp,
+                fontFeatureSettings = "tnum"
+            ),
             color = valueColor,
+            maxLines = 1,
             modifier = Modifier.testTag(testTag)
         )
     }
@@ -363,8 +373,8 @@ private fun WaveformTrimmer(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(80.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .height(48.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(Color(0xFF141416))
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(Unit) {
@@ -383,17 +393,18 @@ private fun WaveformTrimmer(
 
                         val rawStartX = (curStart.toFloat() / dur.toFloat()) * widthPx
                         val rawEndX = (curEnd.toFloat() / dur.toFloat()) * widthPx
-                        val handleWidthPx = 12.dp.toPx()
-                        val minFrameWidthPx = handleWidthPx * 2.8f
+                        val handleWidthPx = 7.dp.toPx()
+                        val minFrameWidthPx = handleWidthPx * 3.4f
                         val frameWidth = (rawEndX - rawStartX).coerceAtLeast(minFrameWidthPx)
-                        val strokePx = 4.dp.toPx()
+                        val strokePx = 2.5.dp.toPx()
                         val frameLeft = rawStartX.coerceIn(
                             strokePx / 2f,
                             (widthPx - frameWidth - strokePx / 2f).coerceAtLeast(strokePx / 2f)
                         )
                         val frameRight = frameLeft + frameWidth
 
-                        val handleHitPx = 28.dp.toPx()
+                        // 24dp radius = 48dp wide touch area per handle (x 48dp bar height)
+                        val handleHitPx = 24.dp.toPx()
                         val distLeft = abs(offset.x - frameLeft)
                         val distRight = abs(offset.x - frameRight)
 
@@ -476,9 +487,9 @@ private fun WaveformTrimmer(
             val startX = (trimStartMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) * w
             val endX = (trimEndMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) * w
 
-            val strokePx = 4.dp.toPx()
-            val handleWidth = 12.dp.toPx()
-            val frameWidth = (endX - startX).coerceAtLeast(handleWidth * 2.8f)
+            val strokePx = 2.5.dp.toPx()
+            val handleWidth = 7.dp.toPx()
+            val frameWidth = (endX - startX).coerceAtLeast(handleWidth * 3.4f)
             val frameLeft = startX.coerceIn(
                 strokePx / 2f,
                 (w - frameWidth - strokePx / 2f).coerceAtLeast(strokePx / 2f)
@@ -490,18 +501,18 @@ private fun WaveformTrimmer(
                 color = LyricTrimYellow.copy(alpha = 0.10f),
                 topLeft = Offset(frameLeft, strokePx / 2f),
                 size = Size(frameWidth, h - strokePx),
-                cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx())
+                cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
             )
 
             // Whole-song waveform bars (bright inside selection, muted outside)
             val barCount = waveform.size.coerceAtLeast(1)
-            val sideInset = handleWidth * 0.6f
+            val sideInset = handleWidth * 0.8f
             val usableW = (w - sideInset * 2f).coerceAtLeast(1f)
             val gap = usableW / barCount
-            val barWidth = (gap * 0.56f).coerceAtLeast(2.dp.toPx())
+            val barWidth = (gap * 0.56f).coerceAtLeast(1.8.dp.toPx())
             waveform.forEachIndexed { index, amp ->
                 val x = sideInset + index * gap + (gap - barWidth) / 2f
-                val barHeight = (h * 0.72f * amp.coerceIn(0.18f, 1f))
+                val barHeight = (h * 0.68f * amp.coerceIn(0.18f, 1f))
                 val top = (h - barHeight) / 2f
                 val centerX = x + barWidth / 2f
                 val isSelected = centerX in frameLeft..frameRight
@@ -521,12 +532,12 @@ private fun WaveformTrimmer(
                     color = Color.White,
                     start = Offset(clampedPlayX, strokePx),
                     end = Offset(clampedPlayX, h - strokePx),
-                    strokeWidth = 2.5.dp.toPx()
+                    strokeWidth = 2.dp.toPx()
                 )
                 drawCircle(
                     color = Color.White,
-                    radius = 3.dp.toPx(),
-                    center = Offset(clampedPlayX, strokePx + 2.dp.toPx())
+                    radius = 2.5.dp.toPx(),
+                    center = Offset(clampedPlayX, strokePx + 1.5.dp.toPx())
                 )
             }
 
@@ -535,28 +546,28 @@ private fun WaveformTrimmer(
                 color = LyricTrimYellow,
                 topLeft = Offset(frameLeft, strokePx / 2f),
                 size = Size(frameWidth, h - strokePx),
-                cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
                 style = Stroke(width = strokePx)
             )
 
-            // Left yellow grab handle
+            // Left thinner yellow grab handle
             drawRoundRect(
                 color = LyricTrimYellow,
                 topLeft = Offset(frameLeft, 0f),
                 size = Size(handleWidth, h),
-                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
             )
-            // Right yellow grab handle
+            // Right thinner yellow grab handle
             drawRoundRect(
                 color = LyricTrimYellow,
                 topLeft = Offset(frameRight - handleWidth, 0f),
                 size = Size(handleWidth, h),
-                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
             )
 
-            // Dark vertical grip notches inside each handle
-            val gripW = 2.dp.toPx()
-            val gripH = 24.dp.toPx()
+            // Dark vertical grip notches inside each thinner handle
+            val gripW = 1.5.dp.toPx()
+            val gripH = 16.dp.toPx()
             val gripTop = (h - gripH) / 2f
             drawRoundRect(
                 color = LyricVideoBlack.copy(alpha = 0.72f),

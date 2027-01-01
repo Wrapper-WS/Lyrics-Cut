@@ -81,6 +81,31 @@ secrets {
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
+val verifyVideoFonts by tasks.registering {
+  val fontsDir = layout.projectDirectory.dir("src/main/assets/fonts")
+  val requiredFonts = listOf(
+    "PlusJakartaSans.ttf",
+    "Inter.ttf",
+    "BricolageGrotesque.ttf"
+  )
+  inputs.files(requiredFonts.map { fontsDir.file(it) })
+  doLast {
+    requiredFonts.forEach { fileName ->
+      val fontFile = fontsDir.file(fileName).asFile
+      if (!fontFile.exists() || fontFile.length() < 10_000L) {
+        throw GradleException(
+          "Missing or invalid required video font asset: ${fontFile.absolutePath}. " +
+            "Download the official upright variable TTF from google/fonts/ofl/ before building."
+        )
+      }
+    }
+  }
+}
+
+tasks.named("preBuild") {
+  dependsOn(verifyVideoFonts)
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {

@@ -9,12 +9,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AiLyricsResult
 import com.example.data.GettingLyricsProgress
+import com.example.data.HeardWord
 import com.example.data.LyricCutDatabase
 import com.example.data.LyricDisplayMode
 import com.example.data.LyricLine
 import com.example.data.LyricsService
 import com.example.data.ProjectRepository
 import com.example.data.ProjectStatus
+import com.example.data.RegroupOutcome
 import com.example.data.SampleData
 import com.example.data.ScreenRoute
 import com.example.data.SecureSettingsStore
@@ -77,6 +79,17 @@ sealed interface TranslationBannerState {
     ) : TranslationBannerState
 }
 
+sealed interface RegroupBannerState {
+    data object Idle : RegroupBannerState
+    data class Working(val status: String) : RegroupBannerState
+    data object NeedsKey : RegroupBannerState
+    data class Error(
+        val title: String,
+        val message: String,
+        val isAuthError: Boolean = false
+    ) : RegroupBannerState
+}
+
 class LyricCutViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsStore = SecureSettingsStore(application)
     private val repository = ProjectRepository(LyricCutDatabase.getInstance(application).projectDao())
@@ -128,6 +141,18 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
     private val _translationBanner = MutableStateFlow<TranslationBannerState>(TranslationBannerState.Idle)
     val translationBanner: StateFlow<TranslationBannerState> = _translationBanner.asStateFlow()
 
+    private val _regroupBanner = MutableStateFlow<RegroupBannerState>(RegroupBannerState.Idle)
+    val regroupBanner: StateFlow<RegroupBannerState> = _regroupBanner.asStateFlow()
+
+    private val _isMultiSelectMode = MutableStateFlow(false)
+    val isMultiSelectMode: StateFlow<Boolean> = _isMultiSelectMode.asStateFlow()
+
+    private val _selectedLineIds = MutableStateFlow<Set<String>>(emptySet())
+    val selectedLineIds: StateFlow<Set<String>> = _selectedLineIds.asStateFlow()
+
+    private val _regroupFeedback = MutableStateFlow<Pair<Long, String>?>(null)
+    val regroupFeedback: StateFlow<Pair<Long, String>?> = _regroupFeedback.asStateFlow()
+
     val savedProjects: StateFlow<List<VideoProject>> = repository.projects
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -137,6 +162,7 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
 
     private var fetchLyricsJob: Job? = null
     private var translationJob: Job? = null
+    private var regroupJob: Job? = null
     private var exportJob: Job? = null
     private val undoStack = ArrayDeque<List<LyricLine>>()
     private val saveMutex = Mutex()
@@ -204,7 +230,10 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
     fun goHome() {
         fetchLyricsJob?.cancel()
         translationJob?.cancel()
+        regroupJob?.cancel()
         _translationBanner.value = TranslationBannerState.Idle
+        _regroupBanner.value = RegroupBannerState.Idle
+        exitMultiSelectMode()
         playback.pause()
         _isSideMenuOpen.value = false
         _timingTarget.value = null
@@ -233,13 +262,18 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
     fun closeSettings() {
         val target = _previousRouteBeforeSettings.value
         _currentRoute.value = target
-        if (target == ScreenRoute.FixLyrics &&
-            (_displayMode.value == LyricDisplayMode.ENGLISH || _displayMode.value == LyricDisplayMode.BOTH) &&
-            settingsStore.readApiKey().isNotBlank() &&
-            (_translationBanner.value is TranslationBannerState.NeedsKey ||
-                (_translationBanner.value as? TranslationBannerState.Error)?.isAuthError == true)
-        ) {
-            translateMissingOrChangedLines()
+        if (target == ScreenRoute.FixLyrics && settingsStore.readApiKey().isNotBlank()) {
+            if (_regroupBanner.value is RegroupBannerState.NeedsKey ||
+                (_regroupBanner.value as? RegroupBannerState.Error)?.isAuthError == true
+            ) {
+                _regroupBanner.value = RegroupBannerState.Idle
+            }
+            if ((_displayMode.value == LyricDisplayMode.ENGLISH || _displayMode.value == LyricDisplayMode.BOTH) &&
+                (_translationBanner.value is TranslationBannerState.NeedsKey ||
+                    (_translationBanner.value as? TranslationBannerState.Error)?.isAuthError == true)
+            ) {
+                translateMissingOrChangedLines()
+            }
         }
     }
 
@@ -482,7 +516,8 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
                             )
                         }
                         delay(350L)
-                        applyLyricsAndOpenEditor(project.id, transcriptionResult.lines)
+                        val savedWords = if (wordsOnly == null) transcriptionResult.heardWords else emptyList()
+                        applyLyricsAndOpenEditor(project.id, transcriptionResult.lines, savedWords)
                     }
                     is AiLyricsResult.Failure -> {
                         _gettingProgress.value = GettingLyricsProgress(
@@ -529,13 +564,18 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         _currentRoute.value = ScreenRoute.FixLyrics
     }
 
-    private fun applyLyricsAndOpenEditor(projectId: String, lines: List<LyricLine>) {
+    private fun applyLyricsAndOpenEditor(
+        projectId: String,
+        lines: List<LyricLine>,
+        heardWords: List<HeardWord> = emptyList()
+    ) {
         val initialPos = lines.firstOrNull()?.startMs ?: 0L
         _activeProject.update { current ->
             if (current?.id == projectId) {
                 val defaultEnd = min(current.durationMs, MAX_TRIM_MS)
                 current.copy(
                     lyrics = lines,
+                    heardWords = heardWords,
                     trimStartMs = 0L,
                     trimEndMs = defaultEnd,
                     updatedAt = System.currentTimeMillis()
@@ -553,7 +593,10 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
     fun openProjectFromMenu(project: VideoProject) {
         _isSideMenuOpen.value = false
         translationJob?.cancel()
+        regroupJob?.cancel()
         _translationBanner.value = TranslationBannerState.Idle
+        _regroupBanner.value = RegroupBannerState.Idle
+        exitMultiSelectMode()
         clearUndoStack()
         _actionLineId.value = null
         _splitLineId.value = null
@@ -1015,6 +1058,139 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         return true
     }
 
+    fun regroupCurrentSong() {
+        val project = _activeProject.value ?: return
+        if (project.lyrics.isEmpty()) return
+
+        exitMultiSelectMode()
+        val apiKey = settingsStore.readApiKey()
+        if (apiKey.isBlank()) {
+            _regroupBanner.value = RegroupBannerState.NeedsKey
+            return
+        }
+
+        val projectId = project.id
+        val audioFile = project.localAudioPath.takeIf { it.isNotBlank() }?.let { File(it) }
+        regroupJob?.cancel()
+        regroupJob = viewModelScope.launch {
+            _regroupBanner.value = RegroupBannerState.Working("Getting ready")
+            when (
+                val outcome = lyricsService.regroupExistingLines(
+                    apiKey = apiKey,
+                    audioFile = audioFile,
+                    title = project.title,
+                    artist = project.artist,
+                    existingWords = project.heardWords,
+                    existingLines = project.lyrics,
+                    onStatus = { status ->
+                        _regroupBanner.value = RegroupBannerState.Working(status)
+                    }
+                )
+            ) {
+                is RegroupOutcome.Success -> {
+                    var changed = false
+                    _activeProject.update { current ->
+                        if (current?.id != projectId) return@update current
+                        if (outcome.lines == current.lyrics && outcome.heardWords == current.heardWords) {
+                            current
+                        } else {
+                            pushUndoSnapshot(current.lyrics)
+                            changed = true
+                            current.copy(
+                                lyrics = outcome.lines,
+                                heardWords = outcome.heardWords,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        }
+                    }
+                    if (changed) {
+                        persistActiveImmediately()
+                        val msg = if (outcome.usedFallback) {
+                            "Grouped by pauses"
+                        } else {
+                            "Lines regrouped"
+                        }
+                        _regroupFeedback.value = System.currentTimeMillis() to msg
+                        if (_displayMode.value == LyricDisplayMode.ENGLISH || _displayMode.value == LyricDisplayMode.BOTH) {
+                            translateMissingOrChangedLines()
+                        }
+                    }
+                    _regroupBanner.value = RegroupBannerState.Idle
+                }
+                is RegroupOutcome.Failure -> {
+                    _regroupBanner.value = RegroupBannerState.Error(
+                        title = outcome.title,
+                        message = outcome.message,
+                        isAuthError = outcome.isAuthError
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissRegroupBanner() {
+        _regroupBanner.value = RegroupBannerState.Idle
+    }
+
+    fun consumeRegroupFeedback() {
+        _regroupFeedback.value = null
+    }
+
+    fun enterMultiSelectMode() {
+        _actionLineId.value = null
+        _editingLineId.value = null
+        _splitLineId.value = null
+        _timingTarget.value = null
+        _selectedLineIds.value = emptySet()
+        _isMultiSelectMode.value = true
+    }
+
+    fun exitMultiSelectMode() {
+        _isMultiSelectMode.value = false
+        _selectedLineIds.value = emptySet()
+    }
+
+    fun toggleLineSelection(lineId: String) {
+        _selectedLineIds.update { current ->
+            if (lineId in current) current - lineId else current + lineId
+        }
+    }
+
+    fun joinSelectedLines(): Int {
+        val project = _activeProject.value ?: return 0
+        val selected = _selectedLineIds.value
+        if (selected.size < 2) return 0
+
+        val indices = project.lyrics.indices.filter { project.lyrics[it].id in selected }
+        if (indices.size < 2) return 0
+        val isContiguous = indices.zipWithNext().all { (a, b) -> b == a + 1 }
+        if (!isContiguous) return 0
+
+        val slice = indices.map { project.lyrics[it] }
+        val joinedOriginal = slice.map { it.originalText.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+        val joinedEnglish = slice.map { it.englishText.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+        val merged = slice.first().copy(
+            startMs = slice.first().startMs,
+            endMs = slice.maxOf { it.endMs },
+            originalText = joinedOriginal,
+            englishText = joinedEnglish,
+            needsCheck = false,
+            translatedFromOriginal = ""
+        )
+
+        val updated = project.lyrics.toMutableList()
+        updated[indices.first()] = merged
+        for (i in indices.last() downTo indices.first() + 1) {
+            updated.removeAt(i)
+        }
+
+        pushUndoSnapshot(project.lyrics)
+        exitMultiSelectMode()
+        _activeProject.value = project.copy(lyrics = updated, updatedAt = System.currentTimeMillis())
+        persistActiveImmediately()
+        return slice.size
+    }
+
     fun removeLyricLine(lineId: String) {
         val project = _activeProject.value ?: return
         if (project.lyrics.none { it.id == lineId }) return
@@ -1026,6 +1202,7 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         _editingLineId.value = null
         _actionLineId.value = null
         _splitLineId.value = null
+        exitMultiSelectMode()
         persistActiveImmediately()
     }
 
@@ -1040,6 +1217,7 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         _actionLineId.value = null
         _splitLineId.value = null
         _timingTarget.value = null
+        exitMultiSelectMode()
         _activeProject.value = project.copy(lyrics = previous, updatedAt = System.currentTimeMillis())
         persistActiveImmediately()
         return true
@@ -1191,6 +1369,7 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         super.onCleared()
         fetchLyricsJob?.cancel()
         translationJob?.cancel()
+        regroupJob?.cancel()
         exportJob?.cancel()
         playback.release()
     }

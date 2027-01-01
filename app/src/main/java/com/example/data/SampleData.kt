@@ -225,7 +225,7 @@ object SampleData {
             lyrics = papaoutaiLyrics,
             trimStartMs = 42_000L,
             trimEndMs = 89_000L,
-            videoStyle = VideoStyle.CLASSIC_BLACK,
+            videoStyle = VideoStyle.PLUS_JAKARTA_SANS,
             waveform = buildDefaultWaveform(120_000L, 64)
         ),
         VideoProject(
@@ -240,7 +240,7 @@ object SampleData {
             lyrics = findingMyWayLyrics,
             trimStartMs = 42_000L,
             trimEndMs = 89_000L,
-            videoStyle = VideoStyle.CLASSIC_BLACK,
+            videoStyle = VideoStyle.PLUS_JAKARTA_SANS,
             waveform = buildDefaultWaveform(120_000L, 64)
         ),
         VideoProject(
@@ -255,7 +255,7 @@ object SampleData {
             lyrics = nightDriveLyrics,
             trimStartMs = 18_000L,
             trimEndMs = 60_000L,
-            videoStyle = VideoStyle.CLASSIC_BLACK,
+            videoStyle = VideoStyle.PLUS_JAKARTA_SANS,
             waveform = buildDefaultWaveform(110_000L, 64)
         )
     )

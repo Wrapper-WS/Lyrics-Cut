@@ -10,6 +10,16 @@ data class HeardWord(
     val endMs: Long
 )
 
+data class WordRange(
+    val firstWord: Int,
+    val lastWord: Int
+)
+
+sealed interface WordRangeValidation {
+    data class Valid(val lines: List<LyricLine>) : WordRangeValidation
+    data class Invalid(val reason: String) : WordRangeValidation
+}
+
 object LyricAlignment {
     private val PUNCT_STRIP_REGEX = Regex("""[^\p{L}\p{N}]""")
     private val SENTENCE_END_REGEX = Regex("""[.!?…]$""")
@@ -17,8 +27,10 @@ object LyricAlignment {
     private val COMBINE_MARKS_REGEX = Regex("""\p{Mn}+""")
 
     private const val PAUSE_BREAK_MS = 650L
-    private const val MAX_WORDS_PER_LINE = 7
-    private const val MAX_CHARS_PER_LINE = 42
+    const val LONG_PAUSE_MS = 1_200L
+    const val TARGET_MIN_WORDS_PER_LINE = 4
+    const val TARGET_MAX_WORDS_PER_LINE = 10
+    private const val MAX_CHARS_PER_LINE = 56
     private const val MIN_MATCH_RATIO = 0.50
 
     /**
@@ -146,54 +158,203 @@ object LyricAlignment {
     }
 
     /**
-     * Groups heard word_info words into short video-friendly lines using pauses and punctuation.
+     * Validates 1-based inclusive word ranges returned by Gemini Flash:
+     * every word from 1..heardWords.size must be used exactly once and in order.
+     * Joins any isolated single-word line without a clear long pause around it to its closer neighbor.
+     * Each line takes its start from its first word and its end from its last word.
+     */
+    fun validateAndBuildLinesFromRanges(
+        heardWords: List<HeardWord>,
+        rawRanges: List<WordRange>
+    ): WordRangeValidation {
+        if (heardWords.isEmpty()) return WordRangeValidation.Invalid("No heard words to group.")
+        if (rawRanges.isEmpty()) return WordRangeValidation.Invalid("Returned line list was empty.")
+
+        var expectedNext = 1
+        for (i in rawRanges.indices) {
+            val r = rawRanges[i]
+            if (r.firstWord != expectedNext) {
+                return WordRangeValidation.Invalid(
+                    "Line ${i + 1} started at word ${r.firstWord}, expected $expectedNext."
+                )
+            }
+            if (r.lastWord < r.firstWord || r.lastWord > heardWords.size) {
+                return WordRangeValidation.Invalid(
+                    "Line ${i + 1} had invalid end word ${r.lastWord} (must be between ${r.firstWord} and ${heardWords.size})."
+                )
+            }
+            expectedNext = r.lastWord + 1
+        }
+        if (expectedNext != heardWords.size + 1) {
+            return WordRangeValidation.Invalid(
+                "Lines stopped at word ${expectedNext - 1}, expected ${heardWords.size}."
+            )
+        }
+
+        val cleanedRanges = mergeOrphanSingleWordRanges(heardWords, rawRanges)
+        return WordRangeValidation.Valid(buildLinesFromRanges(heardWords, cleanedRanges))
+    }
+
+    /**
+     * Groups heard word_info words into natural lines aiming for 4 to 10 words using pauses and punctuation.
+     * Used as the fallback when AI line grouping fails validation twice.
      */
     fun groupHeardWordsIntoLines(heardWords: List<HeardWord>): List<LyricLine> {
         if (heardWords.isEmpty()) return emptyList()
 
-        val lines = mutableListOf<LyricLine>()
-        val currentWords = mutableListOf<HeardWord>()
+        val ranges = mutableListOf<WordRange>()
+        var lineStartIdx = 0
 
-        fun flushLine() {
-            if (currentWords.isEmpty()) return
-            val text = currentWords.joinToString(" ") { it.text.trim() }.replace(Regex("""\s+"""), " ").trim()
-            if (text.isNotEmpty()) {
-                val startMs = currentWords.first().startMs
-                val endMs = max(startMs + 700L, currentWords.last().endMs)
-                lines.add(
-                    LyricLine(
-                        startMs = startMs,
-                        endMs = endMs,
-                        originalText = text,
-                        needsCheck = false
+        for (i in 1 until heardWords.size) {
+            val prev = heardWords[i - 1]
+            val word = heardWords[i]
+            val currentCount = i - lineStartIdx
+            val gapMs = word.startMs - prev.endMs
+            val currentCharCount = (lineStartIdx until i).sumOf { heardWords[it].text.length + 1 }
+            val prevEndedSentence = SENTENCE_END_REGEX.containsMatchIn(prev.text.trim())
+            val prevEndedClause = CLAUSE_END_REGEX.containsMatchIn(prev.text.trim())
+
+            val shouldBreak = gapMs >= PAUSE_BREAK_MS ||
+                (prevEndedSentence && currentCount >= 2) ||
+                (prevEndedClause && currentCount >= TARGET_MIN_WORDS_PER_LINE) ||
+                currentCount >= TARGET_MAX_WORDS_PER_LINE ||
+                (currentCharCount + word.text.length > MAX_CHARS_PER_LINE && currentCount >= TARGET_MIN_WORDS_PER_LINE)
+
+            if (shouldBreak) {
+                ranges.add(WordRange(firstWord = lineStartIdx + 1, lastWord = i))
+                lineStartIdx = i
+            }
+        }
+        ranges.add(WordRange(firstWord = lineStartIdx + 1, lastWord = heardWords.size))
+
+        val cleanedRanges = mergeOrphanSingleWordRanges(heardWords, ranges)
+        return buildLinesFromRanges(heardWords, cleanedRanges)
+    }
+
+    /**
+     * Builds approximate monotonically ordered word timestamps from existing lyric lines
+     * so older saved songs can also use Regroup lines.
+     */
+    fun buildEstimatedWordsFromLines(lines: List<LyricLine>): List<HeardWord> {
+        val result = mutableListOf<HeardWord>()
+        for (line in lines) {
+            val tokens = line.originalText.trim()
+                .split(Regex("""\s+"""))
+                .filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) continue
+
+            val startMs = line.startMs.coerceAtLeast(0L)
+            val endMs = max(startMs + tokens.size * 80L, line.endMs)
+            val spanMs = (endMs - startMs).coerceAtLeast(tokens.size * 80L)
+            val weights = tokens.map { max(2, it.length) }
+            val totalWeight = weights.sum().coerceAtLeast(1)
+
+            var cursor = startMs
+            var accumulatedWeight = 0
+            for (i in tokens.indices) {
+                accumulatedWeight += weights[i]
+                val nextEnd = if (i == tokens.lastIndex) {
+                    endMs
+                } else {
+                    val proportional = startMs + (spanMs * accumulatedWeight) / totalWeight
+                    proportional.coerceIn(cursor + 80L, endMs - (tokens.lastIndex - i) * 80L)
+                }
+                result.add(
+                    HeardWord(
+                        text = tokens[i],
+                        startMs = cursor,
+                        endMs = max(cursor + 80L, nextEnd)
                     )
                 )
+                cursor = nextEnd
             }
-            currentWords.clear()
         }
+        return result
+    }
 
-        for (word in heardWords) {
-            if (currentWords.isNotEmpty()) {
-                val prev = currentWords.last()
-                val gapMs = word.startMs - prev.endMs
-                val currentCharCount = currentWords.sumOf { it.text.length + 1 }
-                val prevEndedSentence = SENTENCE_END_REGEX.containsMatchIn(prev.text.trim())
-                val prevEndedClause = CLAUSE_END_REGEX.containsMatchIn(prev.text.trim())
+    private fun mergeOrphanSingleWordRanges(
+        words: List<HeardWord>,
+        input: List<WordRange>
+    ): List<WordRange> {
+        if (input.size <= 1) return input
+        val ranges = input.toMutableList()
 
-                val shouldBreak = gapMs >= PAUSE_BREAK_MS ||
-                    prevEndedSentence ||
-                    (prevEndedClause && currentWords.size >= 4) ||
-                    currentWords.size >= MAX_WORDS_PER_LINE ||
-                    (currentCharCount + word.text.length > MAX_CHARS_PER_LINE && currentWords.size >= 3)
+        var changed = true
+        while (changed && ranges.size > 1) {
+            changed = false
+            var i = 0
+            while (i < ranges.size && ranges.size > 1) {
+                val curr = ranges[i]
+                if (curr.firstWord == curr.lastWord) {
+                    val gapBefore = if (i > 0) {
+                        (words[curr.firstWord - 1].startMs - words[ranges[i - 1].lastWord - 1].endMs)
+                            .coerceAtLeast(0L)
+                    } else {
+                        Long.MAX_VALUE
+                    }
+                    val gapAfter = if (i < ranges.lastIndex) {
+                        (words[ranges[i + 1].firstWord - 1].startMs - words[curr.lastWord - 1].endMs)
+                            .coerceAtLeast(0L)
+                    } else {
+                        Long.MAX_VALUE
+                    }
 
-                if (shouldBreak) {
-                    flushLine()
+                    val hasClearLongPauseAround = when {
+                        i == 0 -> gapAfter >= LONG_PAUSE_MS
+                        i == ranges.lastIndex -> gapBefore >= LONG_PAUSE_MS
+                        else -> gapBefore >= LONG_PAUSE_MS && gapAfter >= LONG_PAUSE_MS
+                    }
+
+                    if (!hasClearLongPauseAround) {
+                        val mergeWithPrev = when {
+                            i == 0 -> false
+                            i == ranges.lastIndex -> true
+                            else -> {
+                                val prevLen = ranges[i - 1].lastWord - ranges[i - 1].firstWord + 1
+                                val nextLen = ranges[i + 1].lastWord - ranges[i + 1].firstWord + 1
+                                when {
+                                    prevLen < TARGET_MAX_WORDS_PER_LINE && nextLen >= TARGET_MAX_WORDS_PER_LINE -> true
+                                    nextLen < TARGET_MAX_WORDS_PER_LINE && prevLen >= TARGET_MAX_WORDS_PER_LINE -> false
+                                    else -> gapBefore <= gapAfter
+                                }
+                            }
+                        }
+                        if (mergeWithPrev) {
+                            val prev = ranges[i - 1]
+                            ranges[i - 1] = WordRange(prev.firstWord, curr.lastWord)
+                            ranges.removeAt(i)
+                        } else {
+                            val next = ranges[i + 1]
+                            ranges[i] = WordRange(curr.firstWord, next.lastWord)
+                            ranges.removeAt(i + 1)
+                        }
+                        changed = true
+                        break
+                    }
                 }
+                i++
             }
-            currentWords.add(word)
         }
-        flushLine()
-        return lines
+        return ranges
+    }
+
+    private fun buildLinesFromRanges(
+        words: List<HeardWord>,
+        ranges: List<WordRange>
+    ): List<LyricLine> = ranges.mapNotNull { range ->
+        val slice = words.subList(range.firstWord - 1, range.lastWord)
+        val text = slice.joinToString(" ") { it.text.trim() }
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (text.isEmpty()) return@mapNotNull null
+        val startMs = slice.first().startMs
+        val endMs = max(startMs, slice.last().endMs)
+        LyricLine(
+            startMs = startMs,
+            endMs = endMs,
+            originalText = text,
+            needsCheck = false
+        )
     }
 
     private data class WindowMatch(

@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.graphics.Paint
 import android.net.Uri
+import android.text.TextPaint
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,19 +58,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.data.ProjectStatus
 import com.example.data.VideoProject
 import com.example.data.VideoStyle
 import com.example.data.formatRelativeDate
+import com.example.media.LyricVideoRenderer
+import com.example.media.VideoFontLoader
 import com.example.ui.components.FloatingCircleIconButton
 import com.example.ui.components.LyricToggleSwitch
 import com.example.ui.components.PillPrimaryButton
@@ -740,6 +749,8 @@ fun SettingsScreen(
     }
 
     if (showStyleDialog) {
+        val sampleMain = stringResource(R.string.settings_font_sample_main)
+        val sampleNext = stringResource(R.string.settings_font_sample_next)
         Dialog(onDismissRequest = { showStyleDialog = false }) {
             Surface(
                 shape = RoundedCornerShape(28.dp),
@@ -753,51 +764,104 @@ fun SettingsScreen(
                         color = LyricTextPrimary
                     )
                     Spacer(modifier = Modifier.height(16.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         VideoStyle.entries.forEach { style ->
                             val selected = style == videoStyle
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .border(
                                         width = if (selected) 2.dp else 1.dp,
                                         color = if (selected) LyricAccent else LyricDivider,
-                                        shape = RoundedCornerShape(16.dp)
+                                        shape = RoundedCornerShape(18.dp)
                                     )
                                     .clickable {
                                         onVideoStyleChange(style)
                                         showStyleDialog = false
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 14.dp)
+                                    .padding(12.dp)
+                                    .testTag("video_font_option_${style.id}")
                             ) {
-                                Box(
+                                VideoFontSampleCard(
+                                    style = style,
+                                    mainLine = sampleMain,
+                                    nextLine = sampleNext
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(style.backgroundColor)
-                                )
-                                Spacer(modifier = Modifier.width(14.dp))
-                                Text(
-                                    text = style.displayName,
-                                    style = LyricTextStyles.uiMedium,
-                                    color = LyricTextPrimary,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Check,
-                                        contentDescription = null,
-                                        tint = LyricAccent,
-                                        modifier = Modifier.size(20.dp)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp)
+                                ) {
+                                    Text(
+                                        text = style.displayName,
+                                        style = LyricTextStyles.uiSemiBold,
+                                        color = LyricTextPrimary
                                     )
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Check,
+                                            contentDescription = null,
+                                            tint = LyricAccent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VideoFontSampleCard(
+    style: VideoStyle,
+    mainLine: String,
+    nextLine: String
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val mainPaint = remember(context, style, density) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = with(density) { 18.sp.toPx() }
+            typeface = VideoFontLoader.getTypeface(context, style, LyricVideoRenderer.WEIGHT_CURRENT)
+            letterSpacing = LyricVideoRenderer.LETTER_SPACING_CURRENT
+            isFakeBoldText = false
+            textSkewX = 0f
+        }
+    }
+    val nextPaint = remember(context, style, density) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(115, 255, 255, 255)
+            textSize = with(density) { 13.sp.toPx() }
+            typeface = VideoFontLoader.getTypeface(context, style, LyricVideoRenderer.WEIGHT_OTHER)
+            letterSpacing = 0f
+            isFakeBoldText = false
+            textSkewX = 0f
+        }
+    }
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Black)
+    ) {
+        val left = 14.dp.toPx()
+        val mainBaseline = size.height * 0.46f
+        val nextBaseline = size.height * 0.78f
+        drawIntoCanvas { composeCanvas ->
+            val native = composeCanvas.nativeCanvas
+            native.drawText(mainLine, left, mainBaseline, mainPaint)
+            native.drawText(nextLine, left, nextBaseline, nextPaint)
         }
     }
 }

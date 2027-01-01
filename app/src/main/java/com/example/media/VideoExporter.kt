@@ -113,7 +113,8 @@ object VideoExporter {
             artist = project.artist,
             lyrics = project.lyrics,
             displayMode = displayMode,
-            trimStartMs = startMs
+            trimStartMs = startMs,
+            videoStyle = project.videoStyle
         )
 
         val lyricOverlay = LyricBitmapOverlay(context.applicationContext, spec)
@@ -303,7 +304,7 @@ object VideoExporter {
         context: Context,
         private val spec: VideoRenderSpec
     ) : BitmapOverlay() {
-        private val paints = LyricVideoRenderer.Paints(context)
+        private val paints = LyricVideoRenderer.Paints(context, spec.videoStyle)
         private val bitmap: Bitmap = Bitmap.createBitmap(VIDEO_WIDTH, VIDEO_HEIGHT, Bitmap.Config.ARGB_8888)
         private val canvas: Canvas = Canvas(bitmap)
         private var lastStaticActiveIndex: Int = Int.MIN_VALUE

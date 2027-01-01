@@ -24,35 +24,48 @@ data class LyricLine(
 enum class VideoStyle(
     val id: String,
     val displayName: String,
-    val backgroundColor: Color,
-    val backgroundColorInt: Int,
-    val subtitleColorInt: Int
+    val assetPath: String,
+    val backgroundColor: Color = Color(0xFF000000),
+    val backgroundColorInt: Int = android.graphics.Color.BLACK,
+    val subtitleColorInt: Int = android.graphics.Color.argb(145, 255, 255, 255)
 ) {
-    CLASSIC_BLACK(
-        id = "classic_black",
-        displayName = "Classic black",
-        backgroundColor = Color(0xFF000000),
-        backgroundColorInt = android.graphics.Color.BLACK,
-        subtitleColorInt = android.graphics.Color.argb(145, 255, 255, 255)
+    PLUS_JAKARTA_SANS(
+        id = "plus_jakarta_sans",
+        displayName = "Plus Jakarta Sans",
+        assetPath = "fonts/PlusJakartaSans.ttf"
     ),
-    WARM_CHARCOAL(
-        id = "warm_charcoal",
-        displayName = "Warm charcoal",
-        backgroundColor = Color(0xFF1A1715),
-        backgroundColorInt = android.graphics.Color.rgb(26, 23, 21),
-        subtitleColorInt = android.graphics.Color.argb(150, 245, 236, 224)
+    INTER(
+        id = "inter",
+        displayName = "Inter",
+        assetPath = "fonts/Inter.ttf"
     ),
-    MIDNIGHT_BLUE(
-        id = "midnight_blue",
-        displayName = "Midnight blue",
-        backgroundColor = Color(0xFF0B1324),
-        backgroundColorInt = android.graphics.Color.rgb(11, 19, 36),
-        subtitleColorInt = android.graphics.Color.argb(150, 214, 226, 255)
+    BRICOLAGE_GROTESQUE(
+        id = "bricolage_grotesque",
+        displayName = "Bricolage Grotesque",
+        assetPath = "fonts/BricolageGrotesque.ttf"
     );
 
+    /**
+     * Explicit variable-font axis settings ensuring upright rendering (never italic/condensed)
+     * and exact requested weight (800 for current line, 700 for other lines).
+     */
+    fun fontVariationSettings(weight: Int): String = when (this) {
+        PLUS_JAKARTA_SANS -> "'wght' $weight"
+        INTER -> {
+            val opsz = if (weight >= 800) 32 else 28
+            "'wght' $weight, 'opsz' $opsz"
+        }
+        BRICOLAGE_GROTESQUE -> {
+            val opsz = if (weight >= 800) 48 else 32
+            "'wght' $weight, 'wdth' 100, 'opsz' $opsz"
+        }
+    }
+
     companion object {
+        val DEFAULT: VideoStyle = PLUS_JAKARTA_SANS
+
         fun fromId(id: String?): VideoStyle =
-            entries.firstOrNull { it.id == id } ?: CLASSIC_BLACK
+            entries.firstOrNull { it.id == id } ?: DEFAULT
     }
 }
 
@@ -84,9 +97,10 @@ data class VideoProject(
     val lyrics: List<LyricLine> = emptyList(),
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 59_000L,
-    val videoStyle: VideoStyle = VideoStyle.CLASSIC_BLACK,
+    val videoStyle: VideoStyle = VideoStyle.DEFAULT,
     val exportedVideoUri: String? = null,
-    val waveform: List<Float> = emptyList()
+    val waveform: List<Float> = emptyList(),
+    val heardWords: List<HeardWord> = emptyList()
 )
 
 enum class StepStatus {
