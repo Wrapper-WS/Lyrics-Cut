@@ -1,0 +1,6 @@
+{
+  "name": "LyricCut",
+  "description": "Turn an MP3 into a short lyrics video.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

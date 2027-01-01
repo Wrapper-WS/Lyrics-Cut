@@ -1,0 +1,160 @@
+<resources>
+    <string name="app_name">LyricCut</string>
+
+    <!-- Home -->
+    <string name="home_greeting">What song are we\nworking on today?</string>
+    <string name="home_song_title_hint">Song title</string>
+    <string name="home_artist_hint">Artist (optional)</string>
+    <string name="home_add_song">Add your song</string>
+    <string name="home_menu_cd">Open my videos</string>
+    <string name="home_add_song_cd">Choose an audio file</string>
+    <string name="home_start_cd">Start making your video</string>
+    <string name="home_change_song">Change song</string>
+
+    <!-- Getting lyrics -->
+    <string name="getting_close_cd">Cancel and go back</string>
+    <string name="getting_heading">Getting your lyrics ready</string>
+    <string name="step_song_added">Song added</string>
+    <string name="step_looking_online">Looking for the lyrics online</string>
+    <string name="step_matching_words">Matching words to the music</string>
+    <string name="step_building_preview">Building your preview</string>
+    <string name="getting_paste_lyrics">Paste or type lyrics</string>
+    <string name="getting_try_again">Try again</string>
+    <string name="getting_continue">Continue anyway</string>
+    <string name="getting_open_settings">Add Google AI key</string>
+    <string name="getting_missing_lyrics_title">Could not find lyrics online</string>
+    <string name="getting_missing_lyrics_body">Add a Google AI key in Settings to hear the words, or paste the lyrics yourself.</string>
+    <string name="getting_error_title">Something got in the way</string>
+    <string name="getting_paste_dialog_title">Add your lyrics</string>
+    <string name="getting_paste_dialog_hint">Paste one line per row</string>
+    <string name="getting_paste_use_lines">Use these lines</string>
+
+    <!-- Fix lyrics -->
+    <string name="fix_title">Fix lyrics</string>
+    <string name="fix_back_cd">Go back</string>
+    <string name="fix_next">Next</string>
+    <string name="fix_play_cd">Play song</string>
+    <string name="fix_pause_cd">Pause song</string>
+    <string name="fix_tab_original">Original</string>
+    <string name="fix_tab_english">English</string>
+    <string name="fix_tab_both">Both</string>
+    <string name="fix_helper">Tap a line to jump there. Tap words to edit. Press and hold for more options.</string>
+    <string name="fix_edit_line_title">Edit line</string>
+    <string name="fix_original_label">Original words</string>
+    <string name="fix_english_label">English words (optional)</string>
+    <string name="fix_save">Save</string>
+    <string name="fix_cancel">Cancel</string>
+    <string name="fix_add_line">Add line</string>
+    <string name="fix_delete_line">Remove line</string>
+    <string name="fix_no_lines">No lyrics yet. Tap Add line to write the first one.</string>
+    <string name="fix_no_english_hint">Add an English translation in Settings with your Google AI key, or tap a line to type it.</string>
+    <string name="fix_please_check">Please check</string>
+    <string name="fix_undo">Undo</string>
+    <string name="fix_undo_cd">Undo last change</string>
+    <string name="fix_saved">Saved</string>
+    <string name="fix_line_count_single">1 line</string>
+    <string name="fix_line_count_many">%1$d lines</string>
+    <string name="fix_actions_title">Line options</string>
+    <string name="fix_action_add_below">Add a line below</string>
+    <string name="fix_action_split">Split line</string>
+    <string name="fix_action_split_sub">Needs at least two words</string>
+    <string name="fix_action_join">Join with next</string>
+    <string name="fix_action_join_sub">Last line cannot join</string>
+    <string name="fix_action_delete">Delete</string>
+    <string name="fix_split_title">Split this line</string>
+    <string name="fix_split_helper">Tap where the second line should start.</string>
+    <string name="fix_split_confirm">Split here</string>
+    <string name="fix_undone_toast">Undid last change</string>
+    <string name="fix_deleted_toast">Line deleted</string>
+    <string name="fix_split_toast">Line split</string>
+    <string name="fix_joined_toast">Lines joined</string>
+    <string name="fix_added_toast">Line added</string>
+    <string name="fix_translating_one">Translating 1 line to English</string>
+    <string name="fix_translating_many">Translating %1$d lines to English</string>
+    <string name="fix_try_again">Try again</string>
+
+    <!-- Change timing modal -->
+    <string name="timing_title">When this line appears</string>
+    <string name="timing_end_title">When this line ends</string>
+    <string name="timing_starts_at">Starts at %1$s</string>
+    <string name="timing_ends_at">Ends at %1$s</string>
+    <string name="timing_much_sooner">Much sooner</string>
+    <string name="timing_much_later">Much later</string>
+    <string name="timing_bit_sooner">A bit sooner</string>
+    <string name="timing_bit_later">A bit later</string>
+    <string name="timing_start_now">Start it where the song is now</string>
+    <string name="timing_end_now">End it where the song is now</string>
+    <string name="timing_play_line">Play this line</string>
+    <string name="timing_move_following">Move all lines after it too</string>
+    <string name="timing_done">Done</string>
+
+    <!-- Trim and export -->
+    <string name="trim_title">Trim your short</string>
+    <string name="trim_duration_label">%1$d sec</string>
+    <string name="trim_start_label">Start</string>
+    <string name="trim_length_label">Length</string>
+    <string name="trim_end_label">End</string>
+    <string name="trim_range_hint">Drag the yellow handles or slide the selection (5–59 sec)</string>
+    <string name="trim_preview">Preview</string>
+    <string name="trim_pause">Pause</string>
+    <string name="trim_export">Export short</string>
+    <string name="trim_exporting_title">Making your short</string>
+    <string name="trim_exporting_body">Putting your lyrics and music together. You can turn off the screen while it finishes.</string>
+    <string name="trim_exported_title">Your short is ready</string>
+    <string name="trim_exported_body">Saved to Movies/LyricCut on your phone.</string>
+    <string name="trim_share">Share video</string>
+    <string name="trim_done">Done</string>
+    <string name="trim_export_failed">Could not save the video</string>
+    <string name="trim_export_channel_name">Video export</string>
+    <string name="trim_export_channel_desc">Shows progress while saving your lyric video.</string>
+    <string name="trim_export_notif_title">Making your short</string>
+    <string name="trim_export_notif_text">%1$d%% done</string>
+    <string name="trim_export_notif_preparing">Getting ready…</string>
+    <string name="trim_export_notif_saving">Saving to Movies/LyricCut…</string>
+    <string name="trim_export_notif_done">Saved to Movies/LyricCut</string>
+    <string name="trim_export_notif_cancel">Cancel</string>
+
+    <!-- Side menu / My videos -->
+    <string name="videos_title">My videos</string>
+    <string name="videos_close_cd">Close menu</string>
+    <string name="videos_new">New video</string>
+    <string name="videos_settings">Settings</string>
+    <string name="videos_empty_title">No videos yet</string>
+    <string name="videos_empty_body">Add a song from Home to make your first short.</string>
+    <string name="videos_more_cd">More options for %1$s</string>
+    <string name="videos_open">Open</string>
+    <string name="videos_rename">Rename</string>
+    <string name="videos_delete">Delete</string>
+    <string name="videos_status_exported">Exported</string>
+    <string name="videos_status_needs_checking">Needs checking</string>
+    <string name="videos_today">Today</string>
+    <string name="videos_yesterday">Yesterday</string>
+    <string name="videos_last_week">Last week</string>
+    <string name="videos_rename_title">Rename video</string>
+    <string name="videos_delete_title">Delete this video?</string>
+    <string name="videos_delete_body">This removes it from your list on this phone.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_key_label">Google AI key</string>
+    <string name="settings_key_hint">Paste your key here</string>
+    <string name="settings_key_helper">Your key stays on this phone.</string>
+    <string name="settings_save_key">Save key</string>
+    <string name="settings_key_saved">Key saved</string>
+    <string name="settings_clear_key">Remove key</string>
+    <string name="settings_how_to_get_key">How to get a key</string>
+    <string name="settings_keep_history">Keep my history</string>
+    <string name="settings_keep_history_sub">Turn off to stop saving past videos</string>
+    <string name="settings_video_style">Video style</string>
+    <string name="settings_style_classic">Classic black</string>
+    <string name="settings_style_charcoal">Warm charcoal</string>
+    <string name="settings_style_midnight">Midnight blue</string>
+    <string name="settings_key_help_title">How to get a key</string>
+    <string name="settings_key_help_step1">1. Open Google AI Studio in your browser.</string>
+    <string name="settings_key_help_step2">2. Sign in with your Google account.</string>
+    <string name="settings_key_help_step3">3. Tap Create key and copy the text it gives you.</string>
+    <string name="settings_key_help_step4">4. Come back here, paste it in the box, and tap Save key.</string>
+    <string name="settings_key_help_open">Open Google AI Studio</string>
+    <string name="settings_key_help_close">Close</string>
+    <string name="settings_style_dialog_title">Choose a video style</string>
+</resources>
