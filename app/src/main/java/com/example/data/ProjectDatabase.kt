@@ -35,6 +35,7 @@ data class VideoProjectEntity(
     val exportedVideoUri: String?,
     val exportedVideoPath: String? = null,
     val caption: String = "",
+    val description: String = "",
     val reminderAtMs: Long? = null,
     val youtubeVideoId: String? = null,
     val youtubeUploadSessionUri: String? = null,
@@ -131,93 +132,8 @@ interface VideoProjectDao {
     @Query("UPDATE video_projects SET caption = :caption, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateCaption(id: String, caption: String, updatedAt: Long)
 
-    @Query("UPDATE video_projects SET reminderAtMs = :reminderAtMs, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun updateReminder(id: String, reminderAtMs: Long?, updatedAt: Long)
-
-    @Query("SELECT * FROM video_projects WHERE reminderAtMs IS NOT NULL")
-    suspend fun getAllWithReminders(): List<VideoProjectEntity>
-
-    @Query(
-        """
-        UPDATE video_projects SET
-            youtubeTitle = :title,
-            youtubeDescription = :description,
-            youtubeMadeForKids = :madeForKids,
-            youtubePublishAtMs = :publishAtMs,
-            youtubeUploadStatus = :status,
-            youtubeUploadProgress = :progress,
-            youtubeErrorMessage = :errorMessage,
-            youtubeStatusDetail = :statusDetail,
-            updatedAt = :updatedAt
-        WHERE id = :id
-        """
-    )
-    suspend fun updateYouTubeDraftAndStatus(
-        id: String,
-        title: String,
-        description: String,
-        madeForKids: Boolean?,
-        publishAtMs: Long?,
-        status: String?,
-        progress: Int,
-        errorMessage: String?,
-        statusDetail: String?,
-        updatedAt: Long
-    )
-
-    @Query(
-        """
-        UPDATE video_projects SET
-            youtubeUploadSessionUri = :sessionUri,
-            updatedAt = :updatedAt
-        WHERE id = :id
-        """
-    )
-    suspend fun updateYouTubeSessionUri(id: String, sessionUri: String?, updatedAt: Long)
-
-    @Query(
-        """
-        UPDATE video_projects SET
-            youtubeVideoId = :videoId,
-            youtubeUploadSessionUri = :sessionUri,
-            youtubeUploadStatus = :status,
-            youtubeUploadProgress = :progress,
-            youtubePublishAtMs = :publishAtMs,
-            youtubeErrorMessage = :errorMessage,
-            youtubeStatusDetail = :statusDetail,
-            updatedAt = :updatedAt
-        WHERE id = :id
-        """
-    )
-    suspend fun updateYouTubeUploadOutcome(
-        id: String,
-        videoId: String?,
-        sessionUri: String?,
-        status: String?,
-        progress: Int,
-        publishAtMs: Long?,
-        errorMessage: String?,
-        statusDetail: String?,
-        updatedAt: Long
-    )
-
-    @Query(
-        """
-        UPDATE video_projects SET
-            youtubeUploadStatus = :status,
-            youtubeUploadProgress = :progress,
-            youtubeErrorMessage = :errorMessage,
-            updatedAt = :updatedAt
-        WHERE id = :id
-        """
-    )
-    suspend fun updateYouTubeProgress(
-        id: String,
-        status: String,
-        progress: Int,
-        errorMessage: String?,
-        updatedAt: Long
-    )
+    @Query("UPDATE video_projects SET caption = :caption, description = :description, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updatePostDetails(id: String, caption: String, description: String, updatedAt: Long)
 
     @Query("DELETE FROM video_projects WHERE id = :id")
     suspend fun deleteById(id: String)
@@ -252,7 +168,7 @@ interface MyWordDao {
 
 @Database(
     entities = [VideoProjectEntity::class, MyWordEntryEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class LyricCutDatabase : RoomDatabase() {
@@ -327,6 +243,12 @@ abstract class LyricCutDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE video_projects ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): LyricCutDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -334,7 +256,14 @@ abstract class LyricCutDatabase : RoomDatabase() {
                     LyricCutDatabase::class.java,
                     "lyriccut.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
+                    )
                     .build()
                     .also { instance = it }
             }
@@ -409,72 +338,8 @@ class ProjectRepository(private val dao: VideoProjectDao) {
         dao.updateCaption(id, caption, System.currentTimeMillis())
     }
 
-    suspend fun updateReminder(id: String, reminderAtMs: Long?) {
-        dao.updateReminder(id, reminderAtMs, System.currentTimeMillis())
-    }
-
-    suspend fun getProjectsWithReminders(): List<VideoProject> =
-        dao.getAllWithReminders().map { it.toDomain() }
-
-    suspend fun updateYouTubeDraftAndStatus(
-        id: String,
-        title: String,
-        description: String,
-        madeForKids: Boolean?,
-        publishAtMs: Long?,
-        status: YouTubeUploadStatus?,
-        progress: Int,
-        errorMessage: String?,
-        statusDetail: String?
-    ) {
-        dao.updateYouTubeDraftAndStatus(
-            id = id,
-            title = title,
-            description = description,
-            madeForKids = madeForKids,
-            publishAtMs = publishAtMs,
-            status = status?.value,
-            progress = progress,
-            errorMessage = errorMessage,
-            statusDetail = statusDetail,
-            updatedAt = System.currentTimeMillis()
-        )
-    }
-
-    suspend fun updateYouTubeSessionUri(id: String, sessionUri: String?) {
-        dao.updateYouTubeSessionUri(id, sessionUri, System.currentTimeMillis())
-    }
-
-    suspend fun updateYouTubeProgress(
-        id: String,
-        status: YouTubeUploadStatus,
-        progress: Int,
-        errorMessage: String? = null
-    ) {
-        dao.updateYouTubeProgress(id, status.value, progress, errorMessage, System.currentTimeMillis())
-    }
-
-    suspend fun updateYouTubeUploadOutcome(
-        id: String,
-        videoId: String?,
-        sessionUri: String?,
-        status: YouTubeUploadStatus?,
-        progress: Int,
-        publishAtMs: Long?,
-        errorMessage: String?,
-        statusDetail: String?
-    ) {
-        dao.updateYouTubeUploadOutcome(
-            id = id,
-            videoId = videoId,
-            sessionUri = sessionUri,
-            status = status?.value,
-            progress = progress,
-            publishAtMs = publishAtMs,
-            errorMessage = errorMessage,
-            statusDetail = statusDetail,
-            updatedAt = System.currentTimeMillis()
-        )
+    suspend fun updatePostDetails(id: String, caption: String, description: String) {
+        dao.updatePostDetails(id, caption, description, System.currentTimeMillis())
     }
 
     suspend fun deleteProject(id: String) {
@@ -510,17 +375,7 @@ class ProjectRepository(private val dao: VideoProjectDao) {
             exportedVideoUri = exportedVideoUri,
             exportedVideoPath = exportedVideoPath,
             caption = caption,
-            reminderAtMs = reminderAtMs,
-            youtubeVideoId = youtubeVideoId,
-            youtubeUploadSessionUri = youtubeUploadSessionUri,
-            youtubeUploadStatus = youtubeUploadStatus?.value,
-            youtubeUploadProgress = youtubeUploadProgress,
-            youtubePublishAtMs = youtubePublishAtMs,
-            youtubeTitle = youtubeTitle,
-            youtubeDescription = youtubeDescription,
-            youtubeMadeForKids = youtubeMadeForKids,
-            youtubeErrorMessage = youtubeErrorMessage,
-            youtubeStatusDetail = youtubeStatusDetail,
+            description = description,
             waveformJson = encodeWaveform(waveform),
             heardWordsJson = if (hasJsonEntries(encodedHeard)) encodedHeard else encodedOriginalHeard,
             originalLyricsJson = encodedOriginalLyrics,
@@ -550,17 +405,7 @@ class ProjectRepository(private val dao: VideoProjectDao) {
             exportedVideoUri = exportedVideoUri,
             exportedVideoPath = exportedVideoPath,
             caption = caption,
-            reminderAtMs = reminderAtMs,
-            youtubeVideoId = youtubeVideoId,
-            youtubeUploadSessionUri = youtubeUploadSessionUri,
-            youtubeUploadStatus = YouTubeUploadStatus.fromValue(youtubeUploadStatus),
-            youtubeUploadProgress = youtubeUploadProgress,
-            youtubePublishAtMs = youtubePublishAtMs,
-            youtubeTitle = youtubeTitle,
-            youtubeDescription = youtubeDescription,
-            youtubeMadeForKids = youtubeMadeForKids,
-            youtubeErrorMessage = youtubeErrorMessage,
-            youtubeStatusDetail = youtubeStatusDetail,
+            description = description,
             waveform = decodeWaveform(waveformJson),
             heardWords = decodedOriginalHeardWords,
             originalHeardWords = decodedOriginalHeardWords

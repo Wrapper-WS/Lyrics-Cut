@@ -68,7 +68,14 @@ class OriginalPreservationTest {
         legacyDb.close()
 
         val roomDb = Room.databaseBuilder(context, LyricCutDatabase::class.java, dbName)
-            .addMigrations(LyricCutDatabase.MIGRATION_1_2, LyricCutDatabase.MIGRATION_2_3, LyricCutDatabase.MIGRATION_3_4, LyricCutDatabase.MIGRATION_4_5, LyricCutDatabase.MIGRATION_5_6)
+            .addMigrations(
+                LyricCutDatabase.MIGRATION_1_2,
+                LyricCutDatabase.MIGRATION_2_3,
+                LyricCutDatabase.MIGRATION_3_4,
+                LyricCutDatabase.MIGRATION_4_5,
+                LyricCutDatabase.MIGRATION_5_6,
+                LyricCutDatabase.MIGRATION_6_7
+            )
             .allowMainThreadQueries()
             .build()
 
@@ -133,7 +140,14 @@ class OriginalPreservationTest {
         v2Db.close()
 
         val roomDb = Room.databaseBuilder(context, LyricCutDatabase::class.java, dbName)
-            .addMigrations(LyricCutDatabase.MIGRATION_1_2, LyricCutDatabase.MIGRATION_2_3, LyricCutDatabase.MIGRATION_3_4, LyricCutDatabase.MIGRATION_4_5, LyricCutDatabase.MIGRATION_5_6)
+            .addMigrations(
+                LyricCutDatabase.MIGRATION_1_2,
+                LyricCutDatabase.MIGRATION_2_3,
+                LyricCutDatabase.MIGRATION_3_4,
+                LyricCutDatabase.MIGRATION_4_5,
+                LyricCutDatabase.MIGRATION_5_6,
+                LyricCutDatabase.MIGRATION_6_7
+            )
             .allowMainThreadQueries()
             .build()
 

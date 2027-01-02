@@ -27,9 +27,6 @@ class SecureSettingsStore(context: Context) {
     )
     val videoStyle: StateFlow<VideoStyle> = _videoStyle.asStateFlow()
 
-    private val _youtubeConnected = MutableStateFlow(prefs.getBoolean(KEY_YOUTUBE_CONNECTED, false))
-    val youtubeConnected: StateFlow<Boolean> = _youtubeConnected.asStateFlow()
-
     fun readApiKey(): String {
         val cipherTextBase64 = prefs.getString(KEY_API_KEY_ENC, null) ?: return ""
         val ivBase64 = prefs.getString(KEY_API_KEY_IV, null) ?: return ""
@@ -98,11 +95,6 @@ class SecureSettingsStore(context: Context) {
         _videoStyle.value = style
     }
 
-    fun setYouTubeConnected(connected: Boolean) {
-        prefs.edit().putBoolean(KEY_YOUTUBE_CONNECTED, connected).apply()
-        _youtubeConnected.value = connected
-    }
-
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
@@ -130,7 +122,6 @@ class SecureSettingsStore(context: Context) {
         private const val KEY_API_KEY_IV = "ai_key_iv"
         private const val KEY_KEEP_HISTORY = "keep_history"
         private const val KEY_VIDEO_STYLE = "video_style"
-        private const val KEY_YOUTUBE_CONNECTED = "youtube_connected"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "lyriccut_api_key_master"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

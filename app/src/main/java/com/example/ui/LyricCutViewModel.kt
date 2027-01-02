@@ -35,22 +35,16 @@ import com.example.data.TimingEditTarget
 import com.example.data.TranslationOutcome
 import com.example.data.VideoProject
 import com.example.data.VideoStyle
-import com.example.data.YouTubeUploadStatus
 import com.example.data.buildDefaultWaveform
 import com.example.data.distributePlainLyrics
 import com.example.data.parseLrcLyrics
+import com.example.data.suggestedPostCaption
 import com.example.media.AudioImportAndWaveform
 import com.example.media.AudioPlaybackController
 import com.example.media.ExportSessionManager
 import com.example.media.ExportedVideoResult
-import com.example.media.PostReminderManager
 import com.example.media.ShareLaunchResult
-import com.example.youtube.YouTubeAuthManager
-import com.example.youtube.YouTubeAuthOutcome
-import com.example.youtube.YouTubeUploadClient
-import com.example.youtube.YouTubeUploadWorker
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.example.media.VideoShareHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -188,15 +182,6 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
     private val _pendingRememberCorrection = MutableStateFlow<PendingRememberCorrection?>(null)
     val pendingRememberCorrection: StateFlow<PendingRememberCorrection?> = _pendingRememberCorrection.asStateFlow()
 
-    private val _alarmResumeTick = MutableStateFlow(0)
-    val alarmResumeTick: StateFlow<Int> = _alarmResumeTick.asStateFlow()
-
-    private val _youtubeAuthError = MutableStateFlow<String?>(null)
-    val youtubeAuthError: StateFlow<String?> = _youtubeAuthError.asStateFlow()
-
-    private val _isCheckingYouTubeStatus = MutableStateFlow(false)
-    val isCheckingYouTubeStatus: StateFlow<Boolean> = _isCheckingYouTubeStatus.asStateFlow()
-
     val myWords: StateFlow<List<MyWordEntry>> = myWordsRepository.entries
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -206,7 +191,6 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
     val hasSavedKey: StateFlow<Boolean> = settingsStore.hasSavedKey
     val keepHistory: StateFlow<Boolean> = settingsStore.keepHistory
     val videoStyle: StateFlow<VideoStyle> = settingsStore.videoStyle
-    val youtubeConnected: StateFlow<Boolean> = settingsStore.youtubeConnected
 
     private var fetchLyricsJob: Job? = null
     private var translationJob: Job? = null
@@ -219,6 +203,11 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
     private var timingSessionIsEndTime: Boolean = false
     private var timingSessionInitialMs: Long = 0L
     private var timingSessionMovedFollowing: Boolean = false
+    private var activePostShareUri: Uri? = null
+    private var returnRouteAfterPost: ScreenRoute = ScreenRoute.Home
+    private var reopenMenuAfterPost: Boolean = false
+    private var openedPostFromExport: Boolean = false
+    private var lastHandledExportKey: String? = null
 
     init {
         viewModelScope.launch {
@@ -232,29 +221,30 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
             }
         }
         viewModelScope.launch {
-            var lastHandledCompleteKey: String? = null
             ExportSessionManager.state.collect { session ->
                 val activeId = _activeProject.value?.id
                 if (session.projectId != null && activeId != null && session.projectId != activeId) {
                     return@collect
                 }
-                _exportState.value = ExportUiState(
-                    isExporting = session.isExporting,
-                    progress = session.progress,
-                    errorMessage = session.errorMessage,
-                    isComplete = session.isComplete,
-                    result = session.result
-                )
                 val completeResult = session.result
-                if (session.isComplete && completeResult != null && completeResult.filePath != lastHandledCompleteKey) {
-                    lastHandledCompleteKey = completeResult.filePath
+                if (session.isComplete && completeResult != null && completeResult.filePath != lastHandledExportKey) {
+                    lastHandledExportKey = completeResult.filePath
+                    activePostShareUri = completeResult.shareUri
                     val targetUri = (completeResult.galleryUri ?: completeResult.shareUri).toString()
-                    val updatedProject = _activeProject.value?.takeIf { it.id == session.projectId }?.copy(
-                        status = ProjectStatus.EXPORTED,
-                        exportedVideoUri = targetUri,
-                        exportedVideoPath = completeResult.filePath,
-                        updatedAt = System.currentTimeMillis()
-                    )
+                    val updatedProject = _activeProject.value?.takeIf { it.id == session.projectId }?.let { proj ->
+                        val seededCaption = proj.caption.ifBlank {
+                            suggestedPostCaption(proj.title, proj.artist)
+                        }
+                        proj.copy(
+                            status = ProjectStatus.EXPORTED,
+                            exportedVideoUri = targetUri,
+                            exportedVideoPath = completeResult.filePath,
+                            caption = seededCaption,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    }
+                    ExportSessionManager.clearState()
+                    _exportState.value = ExportUiState()
                     if (updatedProject != null) {
                         _activeProject.value = updatedProject
                         if (settingsStore.keepHistory.value) {
@@ -265,39 +255,19 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
                                 }
                             }
                         }
+                        returnRouteAfterPost = ScreenRoute.TrimExport
+                        reopenMenuAfterPost = false
+                        openedPostFromExport = true
+                        _currentRoute.value = ScreenRoute.YourPost
                     }
-                }
-            }
-        }
-        // Keep activeProject's YouTube upload progress and verified server status in sync with Room.
-        viewModelScope.launch {
-            repository.projects.collect { list ->
-                val active = _activeProject.value ?: return@collect
-                val remote = list.firstOrNull { it.id == active.id } ?: return@collect
-                if (remote.youtubeVideoId != active.youtubeVideoId ||
-                    remote.youtubeUploadSessionUri != active.youtubeUploadSessionUri ||
-                    remote.youtubeUploadStatus != active.youtubeUploadStatus ||
-                    remote.youtubeUploadProgress != active.youtubeUploadProgress ||
-                    remote.youtubePublishAtMs != active.youtubePublishAtMs ||
-                    remote.youtubeErrorMessage != active.youtubeErrorMessage ||
-                    remote.youtubeStatusDetail != active.youtubeStatusDetail
-                ) {
-                    _activeProject.update { current ->
-                        if (current?.id == remote.id) {
-                            current.copy(
-                                youtubeVideoId = remote.youtubeVideoId,
-                                youtubeUploadSessionUri = remote.youtubeUploadSessionUri,
-                                youtubeUploadStatus = remote.youtubeUploadStatus,
-                                youtubeUploadProgress = remote.youtubeUploadProgress,
-                                youtubePublishAtMs = remote.youtubePublishAtMs,
-                                youtubeTitle = remote.youtubeTitle,
-                                youtubeDescription = remote.youtubeDescription,
-                                youtubeMadeForKids = remote.youtubeMadeForKids,
-                                youtubeErrorMessage = remote.youtubeErrorMessage,
-                                youtubeStatusDetail = remote.youtubeStatusDetail
-                            )
-                        } else current
-                    }
+                } else {
+                    _exportState.value = ExportUiState(
+                        isExporting = session.isExporting,
+                        progress = session.progress,
+                        errorMessage = session.errorMessage,
+                        isComplete = session.isComplete,
+                        result = session.result
+                    )
                 }
             }
         }
@@ -329,6 +299,9 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         _actionLineId.value = null
         _splitLineId.value = null
         _exportState.value = ExportUiState()
+        activePostShareUri = null
+        openedPostFromExport = false
+        reopenMenuAfterPost = false
         _currentRoute.value = ScreenRoute.Home
     }
 
@@ -768,8 +741,6 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
     fun deleteProject(projectId: String) {
         viewModelScope.launch {
             val existing = repository.getProject(projectId)
-            PostReminderManager.cancelReminder(getApplication(), projectId)
-            YouTubeUploadWorker.cancel(getApplication(), projectId)
             if (existing?.exportedVideoPath != null) {
                 runCatching {
                     val exportsDir = File(getApplication<Application>().filesDir, "exports").canonicalFile
@@ -786,212 +757,21 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun onYouTubeConnected() {
-        settingsStore.setYouTubeConnected(true)
-        _youtubeAuthError.value = null
-        Toast.makeText(
-            getApplication(),
-            getApplication<Application>().getString(R.string.yt_toast_connected),
-            Toast.LENGTH_SHORT
-        ).show()
-    }
-
-    fun setYouTubeAuthError(message: String?) {
-        _youtubeAuthError.value = message
-    }
-
-    fun clearYouTubeAuthError() {
-        _youtubeAuthError.value = null
-    }
-
-    fun disconnectYouTube() {
-        val app = getApplication<Application>()
-        viewModelScope.launch {
-            YouTubeAuthManager.disconnect(app)
-            settingsStore.setYouTubeConnected(false)
-            _youtubeAuthError.value = null
-            Toast.makeText(app, app.getString(R.string.yt_toast_disconnected), Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    fun startYouTubeUpload(
-        projectId: String,
-        title: String,
-        description: String,
-        madeForKids: Boolean,
-        publishAtMs: Long?
-    ) {
-        val app = getApplication<Application>()
-        val cleanTitle = title.trim().take(YouTubeUploadClient.MAX_TITLE_LENGTH)
-        val cleanDesc = description.trim().take(YouTubeUploadClient.MAX_DESCRIPTION_LENGTH)
-        if (cleanTitle.isEmpty()) return
-
-        viewModelScope.launch {
-            val target = repository.getProject(projectId)
-                ?: _activeProject.value?.takeIf { it.id == projectId }
-                ?: return@launch
-
-            // Duplicate upload safeguard: if already uploaded, never enqueue again.
-            if (!target.youtubeVideoId.isNullOrBlank()) {
-                return@launch
+    fun openYourPostForProject(project: VideoProject) {
+        val current = _currentRoute.value
+        playback.pause()
+        _isSideMenuOpen.value = false
+        val prepared = project.copy(
+            caption = project.caption.ifBlank {
+                suggestedPostCaption(project.title, project.artist)
             }
-
-            val updated = target.copy(
-                youtubeTitle = cleanTitle,
-                youtubeDescription = cleanDesc,
-                youtubeMadeForKids = madeForKids,
-                youtubePublishAtMs = publishAtMs,
-                youtubeUploadStatus = YouTubeUploadStatus.UPLOADING,
-                youtubeUploadProgress = target.youtubeUploadProgress.coerceIn(0, 99),
-                youtubeErrorMessage = null,
-                youtubeStatusDetail = null,
-                updatedAt = System.currentTimeMillis()
-            )
-            _activeProject.update { current ->
-                if (current?.id == projectId) updated else current
-            }
-            saveMutex.withLock {
-                val existing = repository.getProject(projectId)
-                if (existing != null) {
-                    repository.updateYouTubeDraftAndStatus(
-                        id = projectId,
-                        title = cleanTitle,
-                        description = cleanDesc,
-                        madeForKids = madeForKids,
-                        publishAtMs = publishAtMs,
-                        status = YouTubeUploadStatus.UPLOADING,
-                        progress = updated.youtubeUploadProgress,
-                        errorMessage = null,
-                        statusDetail = null
-                    )
-                } else {
-                    repository.saveProject(updated)
-                }
-            }
-            YouTubeUploadWorker.enqueue(app, projectId)
-            Toast.makeText(app, app.getString(R.string.yt_toast_upload_started), Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    fun retryYouTubeUpload(projectId: String) {
-        val app = getApplication<Application>()
-        viewModelScope.launch {
-            val target = repository.getProject(projectId)
-                ?: _activeProject.value?.takeIf { it.id == projectId }
-                ?: return@launch
-            if (!target.youtubeVideoId.isNullOrBlank()) return@launch
-            saveMutex.withLock {
-                repository.updateYouTubeProgress(
-                    id = projectId,
-                    status = YouTubeUploadStatus.UPLOADING,
-                    progress = target.youtubeUploadProgress.coerceIn(0, 99),
-                    errorMessage = null
-                )
-            }
-            YouTubeUploadWorker.enqueue(app, projectId)
-            Toast.makeText(app, app.getString(R.string.yt_toast_upload_started), Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    fun cancelYouTubeUpload(projectId: String) {
-        val app = getApplication<Application>()
-        YouTubeUploadWorker.cancel(app, projectId)
-        viewModelScope.launch {
-            val target = repository.getProject(projectId)
-                ?: _activeProject.value?.takeIf { it.id == projectId }
-                ?: return@launch
-            if (!target.youtubeVideoId.isNullOrBlank()) return@launch
-            // Keep youtubeUploadSessionUri so retrying resumes instead of creating a duplicate.
-            saveMutex.withLock {
-                repository.updateYouTubeProgress(
-                    id = projectId,
-                    status = YouTubeUploadStatus.FAILED,
-                    progress = target.youtubeUploadProgress,
-                    errorMessage = "Upload cancelled. Tap Retry to resume where it stopped."
-                )
-            }
-        }
-    }
-
-    fun refreshYouTubeStatus(
-        projectId: String,
-        onNeedsResolution: ((android.app.PendingIntent) -> Unit)? = null
-    ) {
-        val app = getApplication<Application>()
-        if (_isCheckingYouTubeStatus.value) return
-        viewModelScope.launch {
-            val target = repository.getProject(projectId)
-                ?: _activeProject.value?.takeIf { it.id == projectId }
-                ?: return@launch
-            val videoId = target.youtubeVideoId?.takeIf { it.isNotBlank() } ?: return@launch
-            _isCheckingYouTubeStatus.value = true
-            try {
-                val token = YouTubeAuthManager.getCachedTokenIfFresh() ?: when (
-                    val auth = YouTubeAuthManager.authorize(app)
-                ) {
-                    is YouTubeAuthOutcome.Authorized -> auth.accessToken
-                    is YouTubeAuthOutcome.NeedsResolution -> {
-                        onNeedsResolution?.invoke(auth.pendingIntent)
-                        return@launch
-                    }
-                    is YouTubeAuthOutcome.NotConfigured -> {
-                        _youtubeAuthError.value = auth.message
-                        Toast.makeText(app, auth.message, Toast.LENGTH_LONG).show()
-                        return@launch
-                    }
-                    is YouTubeAuthOutcome.Cancelled -> return@launch
-                    is YouTubeAuthOutcome.Error -> {
-                        Toast.makeText(app, auth.message, Toast.LENGTH_LONG).show()
-                        return@launch
-                    }
-                }
-                val serverStatus = withContext(Dispatchers.IO) {
-                    YouTubeUploadClient().fetchVideoStatus(token, videoId)
-                }
-                if (serverStatus == null) {
-                    Toast.makeText(
-                        app,
-                        app.getString(R.string.yt_toast_status_unavailable),
-                        Toast.LENGTH_LONG
-                    ).show()
-                    return@launch
-                }
-                val resolved = YouTubeUploadClient.resolveTruthStatus(
-                    serverStatus = serverStatus,
-                    requestedPublicNow = target.youtubePublishAtMs == null,
-                    requestedPublishAtMs = target.youtubePublishAtMs
-                )
-                saveMutex.withLock {
-                    repository.updateYouTubeUploadOutcome(
-                        id = projectId,
-                        videoId = videoId,
-                        sessionUri = null,
-                        status = resolved.status,
-                        progress = 100,
-                        publishAtMs = resolved.publishAtMs,
-                        errorMessage = if (resolved.status == YouTubeUploadStatus.FAILED) resolved.detail else null,
-                        statusDetail = resolved.detail
-                    )
-                }
-                val labelRes = when (resolved.status) {
-                    YouTubeUploadStatus.SCHEDULED -> R.string.yt_status_scheduled
-                    YouTubeUploadStatus.POSTED -> R.string.yt_status_posted
-                    YouTubeUploadStatus.PRIVATE -> R.string.yt_status_private
-                    else -> R.string.yt_status_failed
-                }
-                Toast.makeText(
-                    app,
-                    app.getString(R.string.yt_toast_status_updated, app.getString(labelRes)),
-                    Toast.LENGTH_SHORT
-                ).show()
-            } finally {
-                _isCheckingYouTubeStatus.value = false
-            }
-        }
-    }
-
-    fun onAppResumed() {
-        _alarmResumeTick.update { it + 1 }
+        )
+        _activeProject.value = prepared
+        activePostShareUri = null
+        returnRouteAfterPost = if (current is ScreenRoute.YourPost) ScreenRoute.Home else current
+        reopenMenuAfterPost = true
+        openedPostFromExport = false
+        _currentRoute.value = ScreenRoute.YourPost
     }
 
     fun updateProjectCaption(projectId: String, caption: String) {
@@ -1007,85 +787,87 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun schedulePostReminder(projectId: String, triggerAtMs: Long, captionOverride: String? = null) {
-        val app = getApplication<Application>()
-        if (captionOverride != null) {
-            updateProjectCaption(projectId, captionOverride)
-        }
-        val outcome = PostReminderManager.scheduleReminder(app, projectId, triggerAtMs)
+    fun updateProjectPostDetails(projectId: String, caption: String, description: String) {
         _activeProject.update { current ->
             if (current?.id == projectId) {
                 current.copy(
-                    caption = captionOverride ?: current.caption,
-                    reminderAtMs = outcome.triggerAtMs,
+                    caption = caption,
+                    description = description,
                     updatedAt = System.currentTimeMillis()
                 )
             } else current
         }
         viewModelScope.launch {
             saveMutex.withLock {
-                val existing = repository.getProject(projectId)
-                if (existing != null) {
-                    if (captionOverride != null) {
-                        repository.updateCaption(projectId, captionOverride)
-                    }
-                    repository.updateReminder(projectId, outcome.triggerAtMs)
-                } else {
-                    val active = _activeProject.value?.takeIf { it.id == projectId }
-                    if (active != null) {
-                        repository.saveProject(active)
-                    }
+                if (settingsStore.keepHistory.value || repository.getProject(projectId) != null) {
+                    repository.updatePostDetails(projectId, caption, description)
                 }
             }
         }
-        val formatted = PostReminderManager.formatReminderDateTime(outcome.triggerAtMs)
-        val msg = if (outcome.isExact) {
-            app.getString(R.string.post_toast_reminder_saved, formatted)
-        } else {
-            app.getString(R.string.post_toast_reminder_saved_approx, formatted)
-        }
-        Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
     }
 
-    fun cancelPostReminder(projectId: String) {
-        val app = getApplication<Application>()
-        PostReminderManager.cancelReminder(app, projectId)
-        _activeProject.update { current ->
-            if (current?.id == projectId) {
-                current.copy(reminderAtMs = null, updatedAt = System.currentTimeMillis())
-            } else current
-        }
-        viewModelScope.launch {
-            saveMutex.withLock {
-                repository.updateReminder(projectId, null)
-            }
-        }
-        Toast.makeText(app, app.getString(R.string.post_toast_reminder_cancelled), Toast.LENGTH_SHORT).show()
+    fun sendProjectToMetricool(caption: String, description: String) {
+        val project = _activeProject.value ?: return
+        updateProjectPostDetails(project.id, caption, description)
+        val updated = project.copy(caption = caption, description = description)
+        val result = VideoShareHelper.sendToMetricool(
+            context = getApplication(),
+            project = updated,
+            overrideShareUri = activePostShareUri
+        )
+        showShareToast(result)
     }
 
-    fun handleReminderPostIntent(projectId: String) {
-        val app = getApplication<Application>()
-        PostReminderManager.dismissNotification(app, projectId)
-        viewModelScope.launch {
-            val project = repository.getProject(projectId) ?: _activeProject.value?.takeIf { it.id == projectId }
-            if (project == null) {
-                Toast.makeText(app, app.getString(R.string.post_toast_video_missing), Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            val launchResult = PostReminderManager.shareVideo(
-                context = app,
-                project = project,
-                preferTikTok = true
-            )
-            if (launchResult !is ShareLaunchResult.MissingVideoFile) {
+    fun shareProjectToAnotherApp(caption: String, description: String) {
+        val project = _activeProject.value ?: return
+        updateProjectPostDetails(project.id, caption, description)
+        val updated = project.copy(caption = caption, description = description)
+        val result = VideoShareHelper.shareToAnotherApp(
+            context = getApplication(),
+            project = updated,
+            overrideShareUri = activePostShareUri
+        )
+        showShareToast(result)
+    }
+
+    fun doneFromYourPost(caption: String, description: String) {
+        val finishedProject = _activeProject.value
+        val fromExport = openedPostFromExport
+        val targetRoute = returnRouteAfterPost
+        val reopenMenu = reopenMenuAfterPost
+
+        activePostShareUri = null
+        openedPostFromExport = false
+        reopenMenuAfterPost = false
+
+        if (finishedProject != null && settingsStore.keepHistory.value) {
+            updateProjectPostDetails(finishedProject.id, caption, description)
+        }
+
+        if (fromExport && !settingsStore.keepHistory.value && finishedProject != null) {
+            viewModelScope.launch {
                 saveMutex.withLock {
-                    repository.updateReminder(project.id, null)
+                    repository.deleteProject(finishedProject.id)
                 }
-                _activeProject.update { current ->
-                    if (current?.id == project.id) current.copy(reminderAtMs = null) else current
+                runCatching {
+                    val audioDir = File(getApplication<Application>().filesDir, "audio").canonicalFile
+                    val audioFile = File(finishedProject.localAudioPath).canonicalFile
+                    if (audioFile.path.startsWith(audioDir.path) && audioFile.exists()) {
+                        audioFile.delete()
+                    }
                 }
             }
-            showShareToast(launchResult)
+            playback.release()
+            clearUndoStack()
+            _activeProject.value = null
+            _homeDraft.value = HomeDraftState()
+            _isSideMenuOpen.value = false
+            _currentRoute.value = ScreenRoute.Home
+        } else {
+            _currentRoute.value = targetRoute
+            if (reopenMenu) {
+                _isSideMenuOpen.value = true
+            }
         }
     }
 
@@ -1095,10 +877,9 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
             updateProjectCaption(project.id, captionOverride)
             project.copy(caption = captionOverride)
         } else project
-        val result = PostReminderManager.shareVideo(
+        val result = VideoShareHelper.shareVideo(
             context = app,
-            project = updated,
-            preferTikTok = false
+            project = updated
         )
         showShareToast(result)
     }
@@ -1106,16 +887,15 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
     private fun showShareToast(result: ShareLaunchResult) {
         val app = getApplication<Application>()
         val messageRes = when (result) {
-            is ShareLaunchResult.OpenedShareSheet -> when {
-                result.tiktokMissing && result.captionCopied -> R.string.post_toast_tiktok_missing_copied
-                result.tiktokMissing -> R.string.post_toast_tiktok_missing
-                result.captionCopied -> R.string.post_toast_caption_copied_share
-                else -> R.string.post_toast_ready_share
+            is ShareLaunchResult.OpenedMetricool -> {
+                if (!result.textCopied) return
+                R.string.post_toast_caption_copied
             }
-            is ShareLaunchResult.OpenedTikTok -> if (result.captionCopied) {
-                R.string.post_toast_caption_copied_tiktok
-            } else {
-                R.string.post_toast_opening_tiktok
+            is ShareLaunchResult.OpenedShareSheet -> when {
+                result.metricoolMissing && result.textCopied -> R.string.post_toast_metricool_missing_copied
+                result.metricoolMissing -> R.string.post_toast_metricool_missing
+                result.textCopied -> R.string.post_toast_caption_copied
+                else -> R.string.post_toast_ready_share
             }
             ShareLaunchResult.MissingVideoFile -> R.string.post_toast_video_missing
         }
@@ -2147,6 +1927,8 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         val project = _activeProject.value ?: return
         playback.pause()
         exportJob?.cancel()
+        lastHandledExportKey = null
+        activePostShareUri = null
         ExportSessionManager.startExport(
             context = getApplication<Application>(),
             project = project,
@@ -2169,10 +1951,7 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         ExportSessionManager.clearState()
         _exportState.value = ExportUiState()
 
-        val hasReminder = finishedProject?.reminderAtMs != null
-        val hasYouTubeActivity = finishedProject?.youtubeUploadStatus != null ||
-            !finishedProject?.youtubeVideoId.isNullOrBlank()
-        if (wasComplete && !settingsStore.keepHistory.value && !hasReminder && !hasYouTubeActivity && finishedProject != null) {
+        if (wasComplete && !settingsStore.keepHistory.value && finishedProject != null) {
             viewModelScope.launch {
                 saveMutex.withLock {
                     repository.deleteProject(finishedProject.id)
@@ -2200,11 +1979,10 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
             updateProjectCaption(project.id, captionOverride)
             project.copy(caption = captionOverride)
         } else project
-        val shareResult = PostReminderManager.shareVideo(
+        val shareResult = VideoShareHelper.shareVideo(
             context = getApplication(),
             project = updated,
-            overrideShareUri = result?.shareUri,
-            preferTikTok = false
+            overrideShareUri = result?.shareUri
         )
         showShareToast(shareResult)
     }

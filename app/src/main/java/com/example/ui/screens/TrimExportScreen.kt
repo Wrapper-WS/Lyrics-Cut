@@ -67,7 +67,6 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.LyricDisplayMode
 import com.example.data.VideoProject
-import com.example.data.YouTubeUploadStatus
 import com.example.data.buildDefaultWaveform
 import com.example.data.formatTime
 import com.example.ui.ExportUiState
@@ -98,26 +97,13 @@ fun TrimExportScreen(
     currentPositionMs: Long,
     displayMode: LyricDisplayMode,
     exportState: ExportUiState,
-    alarmResumeTick: Int,
     onBack: () -> Unit,
     onTrimChange: (Long, Long, Long?) -> Unit,
     onTrimCommit: () -> Unit,
     onTogglePreview: () -> Unit,
     onExportClick: () -> Unit,
     onCancelExport: () -> Unit,
-    onCaptionChange: (String) -> Unit,
-    onShareExported: (String) -> Unit,
-    onSaveReminder: (Long, String) -> Unit,
-    onCancelReminder: () -> Unit,
-    onDismissExport: (String) -> Unit,
-    youtubeConnected: Boolean = false,
-    youtubeAuthError: String? = null,
-    isCheckingYouTubeStatus: Boolean = false,
-    onConnectYouTube: () -> Unit = {},
-    onStartYouTubeUpload: (title: String, description: String, madeForKids: Boolean, publishAtMs: Long?) -> Unit = { _, _, _, _ -> },
-    onRetryYouTubeUpload: () -> Unit = {},
-    onCancelYouTubeUpload: () -> Unit = {},
-    onRefreshYouTubeStatus: () -> Unit = {}
+    onDismissExport: () -> Unit
 ) {
     BackHandler(onBack = onBack)
 
@@ -320,117 +306,12 @@ fun TrimExportScreen(
         }
     }
 
-    if (exportState.isExporting || exportState.isComplete || exportState.result != null || exportState.errorMessage != null) {
-        var showReminderFlow by remember { mutableStateOf(false) }
-        var showYouTubeDialog by remember { mutableStateOf(false) }
-        var draftCaption by remember(project.id) { mutableStateOf(project.caption) }
-
-        var pendingYouTubeUpload by remember {
-            mutableStateOf<Triple<String, String, Pair<Boolean, Long?>>?>(null)
-        }
-        val ytNotifLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { _ ->
-            pendingYouTubeUpload?.let { (t, d, kidsAndTime) ->
-                onStartYouTubeUpload(t, d, kidsAndTime.first, kidsAndTime.second)
-            }
-            pendingYouTubeUpload = null
-        }
-
-        val ytLabel = youtubeActionLabel(project)
-
-        when {
-            showReminderFlow -> {
-                ReminderFlowHost(
-                    active = true,
-                    initialReminderMs = project.reminderAtMs,
-                    alarmResumeTick = alarmResumeTick,
-                    onSaveReminder = { triggerAtMs ->
-                        onSaveReminder(triggerAtMs, draftCaption)
-                    },
-                    onRemoveReminder = if (project.reminderAtMs != null) {
-                        { onCancelReminder() }
-                    } else null,
-                    onClose = { showReminderFlow = false }
-                )
-            }
-            showYouTubeDialog -> {
-                YouTubeScheduleDialog(
-                    project = project.copy(caption = draftCaption),
-                    youtubeConnected = youtubeConnected,
-                    youtubeAuthError = youtubeAuthError,
-                    isCheckingStatus = isCheckingYouTubeStatus,
-                    onConnectYouTube = onConnectYouTube,
-                    onStartUpload = { t, d, kids, publishAtMs ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                            PackageManager.PERMISSION_GRANTED
-                        ) {
-                            pendingYouTubeUpload = Triple(t, d, kids to publishAtMs)
-                            ytNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            onStartYouTubeUpload(t, d, kids, publishAtMs)
-                        }
-                    },
-                    onRetryUpload = onRetryYouTubeUpload,
-                    onCancelUpload = onCancelYouTubeUpload,
-                    onRefreshStatus = onRefreshYouTubeStatus,
-                    onDismiss = { showYouTubeDialog = false }
-                )
-            }
-            else -> {
-                ExportStatusDialog(
-                    state = exportState,
-                    initialCaption = draftCaption,
-                    reminderAtMs = project.reminderAtMs,
-                    youtubeButtonLabel = ytLabel,
-                    onCaptionChange = { cap ->
-                        draftCaption = cap
-                        onCaptionChange(cap)
-                    },
-                    onCancel = onCancelExport,
-                    onShare = { cap ->
-                        draftCaption = cap
-                        onCaptionChange(cap)
-                        onShareExported(cap)
-                    },
-                    onRemind = { cap ->
-                        draftCaption = cap
-                        onCaptionChange(cap)
-                        showReminderFlow = true
-                    },
-                    onScheduleYouTube = { cap ->
-                        draftCaption = cap
-                        onCaptionChange(cap)
-                        showYouTubeDialog = true
-                    },
-                    onCancelReminder = onCancelReminder,
-                    onDone = { cap ->
-                        onCaptionChange(cap)
-                        onDismissExport(cap)
-                    }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun youtubeActionLabel(project: VideoProject): String {
-    return when (project.youtubeUploadStatus) {
-        YouTubeUploadStatus.SCHEDULED ->
-            stringResource(R.string.yt_card_chip, stringResource(R.string.yt_status_scheduled))
-        YouTubeUploadStatus.POSTED ->
-            stringResource(R.string.yt_card_chip, stringResource(R.string.yt_status_posted))
-        YouTubeUploadStatus.PRIVATE ->
-            stringResource(R.string.yt_card_chip, stringResource(R.string.yt_status_private))
-        YouTubeUploadStatus.UPLOADING ->
-            stringResource(R.string.yt_card_chip, stringResource(R.string.yt_status_uploading, project.youtubeUploadProgress))
-        YouTubeUploadStatus.RETRYING ->
-            stringResource(R.string.yt_card_chip, stringResource(R.string.yt_status_retrying))
-        YouTubeUploadStatus.FAILED ->
-            stringResource(R.string.yt_card_chip, stringResource(R.string.yt_status_failed))
-        null -> stringResource(R.string.yt_action_schedule)
+    if (exportState.isExporting || exportState.errorMessage != null) {
+        ExportStatusDialog(
+            state = exportState,
+            onCancel = onCancelExport,
+            onDone = onDismissExport
+        )
     }
 }
 
@@ -705,19 +586,11 @@ private fun WaveformTrimmer(
 @Composable
 private fun ExportStatusDialog(
     state: ExportUiState,
-    initialCaption: String,
-    reminderAtMs: Long?,
-    youtubeButtonLabel: String,
-    onCaptionChange: (String) -> Unit,
     onCancel: () -> Unit,
-    onShare: (String) -> Unit,
-    onRemind: (String) -> Unit,
-    onScheduleYouTube: (String) -> Unit,
-    onCancelReminder: () -> Unit,
-    onDone: (String) -> Unit
+    onDone: () -> Unit
 ) {
     Dialog(
-        onDismissRequest = { if (!state.isExporting) onDone(initialCaption) },
+        onDismissRequest = { if (!state.isExporting) onDone() },
         properties = DialogProperties(dismissOnBackPress = !state.isExporting, dismissOnClickOutside = !state.isExporting)
     ) {
         Surface(
@@ -729,90 +602,69 @@ private fun ExportStatusDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(24.dp)
             ) {
-                when {
-                    state.isExporting -> {
+                if (state.isExporting) {
+                    Text(
+                        text = stringResource(R.string.trim_exporting_title),
+                        style = LyricTextStyles.screenHeading,
+                        color = LyricTextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = stringResource(R.string.trim_exporting_body),
+                        style = LyricTextStyles.helpText,
+                        color = LyricTextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    LinearProgressIndicator(
+                        progress = { state.progress.coerceIn(0f, 1f) },
+                        color = LyricAccent,
+                        trackColor = Color(0xFFE5E5EA),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(50))
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "${(state.progress * 100).roundToInt()}%",
+                        style = LyricTextStyles.uiMedium,
+                        color = LyricAccent
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    TextButton(
+                        onClick = onCancel,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("export_cancel_button")
+                    ) {
                         Text(
-                            text = stringResource(R.string.trim_exporting_title),
-                            style = LyricTextStyles.screenHeading,
-                            color = LyricTextPrimary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = stringResource(R.string.trim_exporting_body),
-                            style = LyricTextStyles.helpText,
-                            color = LyricTextSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(20.dp))
-                        LinearProgressIndicator(
-                            progress = { state.progress.coerceIn(0f, 1f) },
-                            color = LyricAccent,
-                            trackColor = Color(0xFFE5E5EA),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(50))
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "${(state.progress * 100).roundToInt()}%",
-                            style = LyricTextStyles.uiMedium,
-                            color = LyricAccent
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        TextButton(
-                            onClick = onCancel,
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("export_cancel_button")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.fix_cancel),
-                                style = LyricTextStyles.uiRegular,
-                                color = LyricTextSecondary
-                            )
-                        }
-                    }
-
-                    state.isComplete || state.result != null -> {
-                        PostVideoActionsContent(
-                            title = stringResource(R.string.trim_exported_title),
-                            subtitle = stringResource(R.string.trim_exported_body),
-                            initialCaption = initialCaption,
-                            reminderAtMs = reminderAtMs,
-                            showCheckIcon = true,
-                            onCaptionChange = onCaptionChange,
-                            onShareNow = onShare,
-                            onRemindClick = onRemind,
-                            onCancelReminder = onCancelReminder,
-                            onDone = onDone,
-                            youtubeButtonLabel = youtubeButtonLabel,
-                            onScheduleYouTube = onScheduleYouTube
+                            text = stringResource(R.string.fix_cancel),
+                            style = LyricTextStyles.uiRegular,
+                            color = LyricTextSecondary
                         )
                     }
-
-                    else -> {
-                        Text(
-                            text = stringResource(R.string.trim_export_failed),
-                            style = LyricTextStyles.screenHeading,
-                            color = LyricTextPrimary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = state.errorMessage.orEmpty(),
-                            style = LyricTextStyles.helpText,
-                            color = LyricTextSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(20.dp))
-                        PillPrimaryButton(
-                            text = stringResource(R.string.trim_done),
-                            onClick = { onDone(initialCaption) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                } else {
+                    Text(
+                        text = stringResource(R.string.trim_export_failed),
+                        style = LyricTextStyles.screenHeading,
+                        color = LyricTextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = state.errorMessage.orEmpty(),
+                        style = LyricTextStyles.helpText,
+                        color = LyricTextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    PillPrimaryButton(
+                        text = stringResource(R.string.trim_done),
+                        onClick = onDone,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }

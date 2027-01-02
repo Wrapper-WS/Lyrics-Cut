@@ -102,35 +102,11 @@ data class VideoProject(
     val exportedVideoUri: String? = null,
     val exportedVideoPath: String? = null,
     val caption: String = "",
-    val reminderAtMs: Long? = null,
-    val youtubeVideoId: String? = null,
-    val youtubeUploadSessionUri: String? = null,
-    val youtubeUploadStatus: YouTubeUploadStatus? = null,
-    val youtubeUploadProgress: Int = 0,
-    val youtubePublishAtMs: Long? = null,
-    val youtubeTitle: String = "",
-    val youtubeDescription: String = "",
-    val youtubeMadeForKids: Boolean? = null,
-    val youtubeErrorMessage: String? = null,
-    val youtubeStatusDetail: String? = null,
+    val description: String = "",
     val waveform: List<Float> = emptyList(),
     val heardWords: List<HeardWord> = emptyList(),
     val originalHeardWords: List<HeardWord> = emptyList()
 )
-
-enum class YouTubeUploadStatus(val value: String, val label: String) {
-    UPLOADING("uploading", "Uploading"),
-    RETRYING("retrying", "Retrying"),
-    SCHEDULED("scheduled", "Scheduled"),
-    POSTED("posted", "Posted"),
-    PRIVATE("private", "Private"),
-    FAILED("failed", "Failed");
-
-    companion object {
-        fun fromValue(value: String?): YouTubeUploadStatus? =
-            if (value.isNullOrBlank()) null else entries.firstOrNull { it.value == value }
-    }
-}
 
 enum class StepStatus {
     DONE,
@@ -158,8 +134,25 @@ sealed interface ScreenRoute {
     data object GettingLyrics : ScreenRoute
     data object FixLyrics : ScreenRoute
     data object TrimExport : ScreenRoute
+    data object YourPost : ScreenRoute
     data object Settings : ScreenRoute
 }
+
+fun suggestedPostCaption(title: String, artist: String): String {
+    val cleanTitle = title.trim()
+    val cleanArtist = artist.trim()
+    return when {
+        cleanArtist.isNotEmpty() && cleanTitle.isNotEmpty() -> "$cleanArtist — $cleanTitle"
+        cleanTitle.isNotEmpty() -> cleanTitle
+        cleanArtist.isNotEmpty() -> cleanArtist
+        else -> ""
+    }
+}
+
+fun combinePostText(caption: String, description: String): String =
+    listOf(caption.trim(), description.trim())
+        .filter { it.isNotEmpty() }
+        .joinToString("\n\n")
 
 data class TimingEditTarget(
     val lineId: String,

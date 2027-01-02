@@ -1,6 +1,6 @@
 # LyricCut
 
-LyricCut turns a song into a short scrolling lyrics video. It finds or writes the lyrics, lets you correct the timing and words, trims to 59 seconds or less, and helps you post.
+LyricCut turns a song into a short scrolling lyrics video. It finds or writes the lyrics, lets you correct the timing and words, trims to 59 seconds or less, and sends the video to your posting app.
 
 ## Features
 
@@ -19,12 +19,15 @@ LyricCut turns a song into a short scrolling lyrics video. It finds or writes th
 - **Video layout & fonts:** Shared 1080×1920 pure-black renderer used identically for both live previews and MP4 export:
   - Song title (40px bold) and artist (32px at 60% white) stay at the top left starting at `y=240` for the whole video.
   - Lyrics sit between `y=390` and `y=1520` (left margin `90px`, right edge `890px`), leaving room clear of app buttons and captions.
-  - Current line (76px white) starts around `y=720`, with up to 2 past lines above and up to 5 coming lines below (54px) that softly fade near the edges and never cut a line in half.
+  - Current line (76px white) starts around `y=720`, with up to 2 past lines above (30%, 18%) and up to 5 coming lines below (55%, 47%, 39%, 32%, 26%) at 54px that softly fade near the edges and never cut a line in half.
   - Choose between **Plus Jakarta Sans**, **Inter**, and **Bricolage Grotesque** in Settings.
 - **Compact Trim & MP4 export:** 9:16 preview above a 48dp full-song waveform trim bar (5–59 seconds), Start / Length / End readouts, and round Play/Pause and Download buttons. Exports 1080×1920 H.264/AAC MP4 in the background to `Movies/LyricCut` with progress and Cancel.
-- **Share & reminders:** Write a caption once per video. **Share now** opens the Android share sheet with the MP4 and copies the caption. **Remind me to post** schedules a notification (with plain-word notification and exact-alarm prompts, surviving phone restarts) whose **Post to TikTok** button copies the caption and opens TikTok (or the share sheet if TikTok isn't installed).
-- **Schedule on YouTube:** Upload directly from the phone with Google Identity Services (`youtube.upload` scope only, no client secret stored in the app). Set title, description, required **Made for kids** choice (Yes or No), and either a future publish date/time (private + `publishAt`) or **Post now (public)**. Uploads run in the background with progress, retry, and duplicate-upload protection, and show YouTube's actual returned status (**Scheduled**, **Posted**, **Private**, or **Failed**). Connect or disconnect in **Settings**.
-- **My videos & history:** Reopen, rename, delete, share, set reminders, or check YouTube status for saved videos. Toggle **Keep my history** in Settings.
+- **Your post:** Shown after export and reachable from finished videos in **My videos**:
+  - Save a **Caption** (pre-filled from the artist and song title when empty) and optional **Description** with each video.
+  - **Send to Metricool** checks whether Metricool is installed (using declared package queries), opens Metricool directly with the MP4 via `FileProvider` with read permission plus the caption and description as text, and copies that text to the clipboard (`"Caption copied. Paste it if the box is empty."`). Falls back to the Android share sheet if Metricool is not installed.
+  - **Share to another app** opens the standard Android share sheet (Buffer, TikTok, YouTube, and other installed apps).
+  - **Done** saves your text and closes the screen. LyricCut does not sign in to any social network and never claims a video was posted or scheduled.
+- **My videos & history:** Reopen, rename, delete, or open **Your post** for saved videos. Toggle **Keep my history** in Settings.
 
 ## How to get a Gemini key
 

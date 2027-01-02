@@ -64,19 +64,6 @@ jobs:
             echo "Using existing $KEYSTORE_PATH"
           fi
 
-      - name: Print debug keystore SHA-1
-        env:
-          PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
-        run: |
-          KEYSTORE_PATH="$PROJECT_DIR/debug.keystore"
-          echo "=== debug.keystore SHA-1 fingerprint ==="
-          keytool -list -v \
-            -keystore "$KEYSTORE_PATH" \
-            -alias androiddebugkey \
-            -storepass android \
-            -keypass android | grep -E "SHA1:|SHA-1:"
-          echo "========================================"
-
       - name: Build debug APK
         working-directory: ${{ steps.locate.outputs.project_dir }}
         env:

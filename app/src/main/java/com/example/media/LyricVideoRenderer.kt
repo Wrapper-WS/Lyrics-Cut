@@ -15,6 +15,7 @@ import com.example.data.VideoStyle
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 data class VideoRenderSpec(
@@ -68,7 +69,7 @@ object LyricVideoRenderer {
     // Safe zones: left margin 90px, right edge of text 890px (width 800px), nothing below y=1520
     private const val LEFT_MARGIN = 90f
     private const val RIGHT_EDGE_X = 890f
-    private const val MAX_TEXT_WIDTH = 800 // 890 - 90
+    private const val MAX_TEXT_WIDTH = (RIGHT_EDGE_X - LEFT_MARGIN).toInt() // 800px
 
     // Title & artist block: top left starting at y=240, shown for the whole video
     private const val TITLE_TOP_Y = 240f
@@ -403,7 +404,7 @@ object LyricVideoRenderer {
         if (spec.title.isBlank() && spec.artist.isBlank()) return
 
         canvas.save()
-        canvas.clipRect(0f, TITLE_TOP_Y, RIGHT_EDGE_X, LYRICS_TOP_Y - 8f)
+        canvas.clipRect(0f, TITLE_TOP_Y - 12f, RIGHT_EDGE_X, LYRICS_TOP_Y - 8f)
 
         var y = TITLE_TOP_Y
         if (spec.title.isNotBlank()) {
@@ -549,7 +550,7 @@ object LyricVideoRenderer {
         if (mode == LyricDisplayMode.BOTH && line.englishText.isNotBlank()) line.englishText else null
 
     /**
-     * Wraps text inside MAX_TEXT_WIDTH (858px). If a very long line needs more than 3 rows,
+     * Wraps text inside MAX_TEXT_WIDTH (800px, x=90..890). If a very long line needs more than 3 rows,
      * shrinks only that line until it fits within 3 rows (or hits minTextSize).
      */
     private fun buildFittedLayout(
@@ -639,5 +640,5 @@ object LyricVideoRenderer {
 
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
-    private fun alphaByte(alpha: Float): Int = (alpha.coerceIn(0f, 1f) * 255f).toInt()
+    private fun alphaByte(alpha: Float): Int = (alpha.coerceIn(0f, 1f) * 255f).roundToInt()
 }
