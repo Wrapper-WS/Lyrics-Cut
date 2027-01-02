@@ -702,3 +702,107 @@ internal fun SplitLineDialog(
         }
     }
 }
+
+@Composable
+internal fun PasteCorrectLyricsDialog(
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit
+) {
+    var text by remember { mutableStateOf("") }
+    val validLineCount = remember(text) {
+        text.lineSequence()
+            .map { it.trim() }
+            .count { it.isNotBlank() && !it.startsWith("[") }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = LyricSurface,
+            shadowElevation = 10.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 440.dp)
+                .padding(horizontal = 20.dp)
+        ) {
+            Column(modifier = Modifier.padding(24.dp)) {
+                Text(
+                    text = stringResource(R.string.fix_paste_correct),
+                    style = LyricTextStyles.screenHeading,
+                    color = LyricTextPrimary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.fix_paste_dialog_helper),
+                    style = LyricTextStyles.helpText,
+                    color = LyricTextSecondary
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.getting_paste_dialog_hint),
+                            style = LyricTextStyles.uiRegular,
+                            color = LyricTextMuted
+                        )
+                    },
+                    textStyle = LyricTextStyles.lyricLine.copy(color = LyricTextPrimary),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = LyricAccent,
+                        unfocusedBorderColor = LyricDivider,
+                        focusedContainerColor = LyricSurfaceSubtle,
+                        unfocusedContainerColor = LyricSurfaceSubtle
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(210.dp)
+                        .testTag("fix_paste_input")
+                )
+                if (validLineCount > 0) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (validLineCount == 1) {
+                            stringResource(R.string.fix_paste_lines_ready_one)
+                        } else {
+                            stringResource(R.string.fix_paste_lines_ready_many, validLineCount)
+                        },
+                        style = LyricTextStyles.smallMedium,
+                        color = LyricAccent
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                PillPrimaryButton(
+                    text = stringResource(R.string.getting_paste_use_lines),
+                    onClick = { onSubmit(text) },
+                    enabled = validLineCount > 0,
+                    testTag = "fix_paste_submit",
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("fix_paste_cancel")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.fix_cancel),
+                            style = LyricTextStyles.uiRegular,
+                            color = LyricTextSecondary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

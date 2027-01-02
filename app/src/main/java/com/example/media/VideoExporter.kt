@@ -88,7 +88,8 @@ object VideoExporter {
         onCompleted: (File, String) -> Unit,
         onError: (String) -> Unit
     ): Media3ExportSession {
-        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+        val tempDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val baseTitle = project.title
             .replace(Regex("[^a-zA-Z0-9_-]"), "_")
             .trim('_')
@@ -106,7 +107,7 @@ object VideoExporter {
         )
         val clipDurationMs = (endMs - startMs).coerceAtLeast(1_000L)
 
-        val blankCanvasFile = ensureBlankCanvasPng(exportDir)
+        val blankCanvasFile = ensureBlankCanvasPng(tempDir)
 
         val spec = VideoRenderSpec(
             title = project.title,
@@ -234,6 +235,38 @@ object VideoExporter {
             filePath = sourceFile.absolutePath,
             displayName = displayName
         )
+    }
+
+    /**
+     * Resolves a shareable content URI for a finished video, preferring a FileProvider URI
+     * backed by the persistent MP4 copy in filesDir/exports (or cacheDir/exports for older exports).
+     */
+    fun resolveShareUri(context: Context, project: VideoProject): Uri? {
+        val candidatePath = project.exportedVideoPath
+        if (!candidatePath.isNullOrBlank()) {
+            val file = runCatching { File(candidatePath).canonicalFile }.getOrNull()
+            if (file != null && file.exists() && file.length() > 0L && isInsideExportDirs(context, file)) {
+                val fpUri = runCatching {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                }.getOrNull()
+                if (fpUri != null) return fpUri
+            }
+        }
+        val savedUriStr = project.exportedVideoUri
+        if (!savedUriStr.isNullOrBlank()) {
+            val parsed = runCatching { Uri.parse(savedUriStr) }.getOrNull()
+            if (parsed != null && parsed.scheme == "content") {
+                return parsed
+            }
+        }
+        return null
+    }
+
+    private fun isInsideExportDirs(context: Context, canonicalFile: File): Boolean {
+        val filesExport = runCatching { File(context.filesDir, "exports").canonicalFile }.getOrNull()
+        val cacheExport = runCatching { File(context.cacheDir, "exports").canonicalFile }.getOrNull()
+        return (filesExport != null && canonicalFile.path.startsWith(filesExport.path + File.separator)) ||
+            (cacheExport != null && canonicalFile.path.startsWith(cacheExport.path + File.separator))
     }
 
     private fun saveToMediaStoreMovies(

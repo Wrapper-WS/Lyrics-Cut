@@ -5,8 +5,10 @@ import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.data.AiLyricsResult
 import com.example.data.GettingLyricsProgress
 import com.example.data.HeardWord
@@ -14,17 +16,26 @@ import com.example.data.LyricCutDatabase
 import com.example.data.LyricDisplayMode
 import com.example.data.LyricLine
 import com.example.data.LyricsService
+import com.example.data.MyWordEntry
+import com.example.data.MyWordsMatcher
+import com.example.data.MyWordsRepository
+import com.example.data.PendingRememberCorrection
 import com.example.data.ProjectRepository
 import com.example.data.ProjectStatus
 import com.example.data.RegroupOutcome
 import com.example.data.SampleData
 import com.example.data.ScreenRoute
 import com.example.data.SecureSettingsStore
+import com.example.data.SimilarChangeSuggestion
+import com.example.data.SimilarChangeType
+import com.example.data.SimilarLineMatch
+import com.example.data.SimilarLineMatcher
 import com.example.data.StepStatus
 import com.example.data.TimingEditTarget
 import com.example.data.TranslationOutcome
 import com.example.data.VideoProject
 import com.example.data.VideoStyle
+import com.example.data.YouTubeUploadStatus
 import com.example.data.buildDefaultWaveform
 import com.example.data.distributePlainLyrics
 import com.example.data.parseLrcLyrics
@@ -32,6 +43,14 @@ import com.example.media.AudioImportAndWaveform
 import com.example.media.AudioPlaybackController
 import com.example.media.ExportSessionManager
 import com.example.media.ExportedVideoResult
+import com.example.media.PostReminderManager
+import com.example.media.ShareLaunchResult
+import com.example.youtube.YouTubeAuthManager
+import com.example.youtube.YouTubeAuthOutcome
+import com.example.youtube.YouTubeUploadClient
+import com.example.youtube.YouTubeUploadWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -90,9 +109,16 @@ sealed interface RegroupBannerState {
     ) : RegroupBannerState
 }
 
+data class PasteLyricsResult(
+    val totalLines: Int,
+    val needsCheckCount: Int
+)
+
 class LyricCutViewModel(application: Application) : AndroidViewModel(application) {
+    private val database = LyricCutDatabase.getInstance(application)
     private val settingsStore = SecureSettingsStore(application)
-    private val repository = ProjectRepository(LyricCutDatabase.getInstance(application).projectDao())
+    private val repository = ProjectRepository(database.projectDao())
+    private val myWordsRepository = MyWordsRepository(database.myWordDao())
     private val lyricsService = LyricsService()
     private val prefs = application.getSharedPreferences("lyriccut_seed", Application.MODE_PRIVATE)
     val playback = AudioPlaybackController(viewModelScope)
@@ -153,12 +179,34 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
     private val _regroupFeedback = MutableStateFlow<Pair<Long, String>?>(null)
     val regroupFeedback: StateFlow<Pair<Long, String>?> = _regroupFeedback.asStateFlow()
 
+    private val _similarSuggestion = MutableStateFlow<SimilarChangeSuggestion?>(null)
+    val similarSuggestion: StateFlow<SimilarChangeSuggestion?> = _similarSuggestion.asStateFlow()
+
+    private val _isSimilarReviewOpen = MutableStateFlow(false)
+    val isSimilarReviewOpen: StateFlow<Boolean> = _isSimilarReviewOpen.asStateFlow()
+
+    private val _pendingRememberCorrection = MutableStateFlow<PendingRememberCorrection?>(null)
+    val pendingRememberCorrection: StateFlow<PendingRememberCorrection?> = _pendingRememberCorrection.asStateFlow()
+
+    private val _alarmResumeTick = MutableStateFlow(0)
+    val alarmResumeTick: StateFlow<Int> = _alarmResumeTick.asStateFlow()
+
+    private val _youtubeAuthError = MutableStateFlow<String?>(null)
+    val youtubeAuthError: StateFlow<String?> = _youtubeAuthError.asStateFlow()
+
+    private val _isCheckingYouTubeStatus = MutableStateFlow(false)
+    val isCheckingYouTubeStatus: StateFlow<Boolean> = _isCheckingYouTubeStatus.asStateFlow()
+
+    val myWords: StateFlow<List<MyWordEntry>> = myWordsRepository.entries
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val savedProjects: StateFlow<List<VideoProject>> = repository.projects
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val hasSavedKey: StateFlow<Boolean> = settingsStore.hasSavedKey
     val keepHistory: StateFlow<Boolean> = settingsStore.keepHistory
     val videoStyle: StateFlow<VideoStyle> = settingsStore.videoStyle
+    val youtubeConnected: StateFlow<Boolean> = settingsStore.youtubeConnected
 
     private var fetchLyricsJob: Job? = null
     private var translationJob: Job? = null
@@ -166,6 +214,11 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
     private var exportJob: Job? = null
     private val undoStack = ArrayDeque<List<LyricLine>>()
     private val saveMutex = Mutex()
+    private val promptedCorrectionKeys = mutableSetOf<String>()
+    private var timingSessionLineId: String? = null
+    private var timingSessionIsEndTime: Boolean = false
+    private var timingSessionInitialMs: Long = 0L
+    private var timingSessionMovedFollowing: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -199,6 +252,7 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
                     val updatedProject = _activeProject.value?.takeIf { it.id == session.projectId }?.copy(
                         status = ProjectStatus.EXPORTED,
                         exportedVideoUri = targetUri,
+                        exportedVideoPath = completeResult.filePath,
                         updatedAt = System.currentTimeMillis()
                     )
                     if (updatedProject != null) {
@@ -211,6 +265,38 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+        // Keep activeProject's YouTube upload progress and verified server status in sync with Room.
+        viewModelScope.launch {
+            repository.projects.collect { list ->
+                val active = _activeProject.value ?: return@collect
+                val remote = list.firstOrNull { it.id == active.id } ?: return@collect
+                if (remote.youtubeVideoId != active.youtubeVideoId ||
+                    remote.youtubeUploadSessionUri != active.youtubeUploadSessionUri ||
+                    remote.youtubeUploadStatus != active.youtubeUploadStatus ||
+                    remote.youtubeUploadProgress != active.youtubeUploadProgress ||
+                    remote.youtubePublishAtMs != active.youtubePublishAtMs ||
+                    remote.youtubeErrorMessage != active.youtubeErrorMessage ||
+                    remote.youtubeStatusDetail != active.youtubeStatusDetail
+                ) {
+                    _activeProject.update { current ->
+                        if (current?.id == remote.id) {
+                            current.copy(
+                                youtubeVideoId = remote.youtubeVideoId,
+                                youtubeUploadSessionUri = remote.youtubeUploadSessionUri,
+                                youtubeUploadStatus = remote.youtubeUploadStatus,
+                                youtubeUploadProgress = remote.youtubeUploadProgress,
+                                youtubePublishAtMs = remote.youtubePublishAtMs,
+                                youtubeTitle = remote.youtubeTitle,
+                                youtubeDescription = remote.youtubeDescription,
+                                youtubeMadeForKids = remote.youtubeMadeForKids,
+                                youtubeErrorMessage = remote.youtubeErrorMessage,
+                                youtubeStatusDetail = remote.youtubeStatusDetail
+                            )
+                        } else current
                     }
                 }
             }
@@ -233,6 +319,8 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         regroupJob?.cancel()
         _translationBanner.value = TranslationBannerState.Idle
         _regroupBanner.value = RegroupBannerState.Idle
+        _pendingRememberCorrection.value = null
+        dismissSimilarSuggestion()
         exitMultiSelectMode()
         playback.pause()
         _isSideMenuOpen.value = false
@@ -295,6 +383,33 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
             project?.copy(videoStyle = style, updatedAt = System.currentTimeMillis())
         }
         persistActiveIfAllowed()
+    }
+
+    fun saveMyWordEntry(heardText: String, correctText: String, existingId: String? = null) {
+        viewModelScope.launch {
+            myWordsRepository.saveEntry(heardText, correctText, existingId)
+        }
+    }
+
+    fun deleteMyWordEntry(id: String) {
+        viewModelScope.launch {
+            myWordsRepository.deleteEntry(id)
+        }
+    }
+
+    fun acceptRememberCorrection() {
+        val pending = _pendingRememberCorrection.value ?: return
+        promptedCorrectionKeys.add(pending.normalizedKey)
+        _pendingRememberCorrection.value = null
+        viewModelScope.launch {
+            myWordsRepository.saveEntry(pending.heardText, pending.correctText)
+        }
+    }
+
+    fun dismissRememberCorrection() {
+        val pending = _pendingRememberCorrection.value ?: return
+        promptedCorrectionKeys.add(pending.normalizedKey)
+        _pendingRememberCorrection.value = null
     }
 
     fun updateDraftTitle(title: String) {
@@ -496,11 +611,16 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
 
+                val savedMyWordNames = myWordsRepository.getAllEntries()
+                    .map { it.correctText }
+                    .filter { it.isNotBlank() }
+
                 val transcriptionResult = lyricsService.transcribeAndBuildLines(
                     apiKey = savedKey,
                     audioFile = File(project.localAudioPath),
                     durationMs = project.durationMs,
                     referenceWordsOnly = wordsOnly,
+                    helpfulNames = savedMyWordNames,
                     onStatus = { message ->
                         _gettingProgress.update { it.copy(statusNote = message) }
                     }
@@ -516,8 +636,7 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
                             )
                         }
                         delay(350L)
-                        val savedWords = if (wordsOnly == null) transcriptionResult.heardWords else emptyList()
-                        applyLyricsAndOpenEditor(project.id, transcriptionResult.lines, savedWords)
+                        applyLyricsAndOpenEditor(project.id, transcriptionResult.lines, transcriptionResult.heardWords)
                     }
                     is AiLyricsResult.Failure -> {
                         _gettingProgress.value = GettingLyricsProgress(
@@ -573,9 +692,15 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         _activeProject.update { current ->
             if (current?.id == projectId) {
                 val defaultEnd = min(current.durationMs, MAX_TRIM_MS)
+                val lockedOriginalLyrics = current.originalLyrics.ifEmpty { lines }
+                val lockedOriginalWords = current.originalHeardWords
+                    .ifEmpty { current.heardWords }
+                    .ifEmpty { heardWords }
                 current.copy(
                     lyrics = lines,
-                    heardWords = heardWords,
+                    originalLyrics = lockedOriginalLyrics,
+                    heardWords = lockedOriginalWords,
+                    originalHeardWords = lockedOriginalWords,
                     trimStartMs = 0L,
                     trimEndMs = defaultEnd,
                     updatedAt = System.currentTimeMillis()
@@ -588,6 +713,17 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         }
         _gettingProgress.update { it.copy(buildingPreview = StepStatus.DONE) }
         _currentRoute.value = ScreenRoute.FixLyrics
+
+        // Suggest saved "My words" corrections via the Review list — never auto-apply.
+        viewModelScope.launch {
+            val savedWords = myWordsRepository.getAllEntries()
+            if (savedWords.isNotEmpty() && _activeProject.value?.id == projectId) {
+                val suggestions = MyWordsMatcher.findSuggestionsForSong(lines, savedWords)
+                if (suggestions.isNotEmpty()) {
+                    postSimilarSuggestion(SimilarChangeType.WORDS, suggestions)
+                }
+            }
+        }
     }
 
     fun openProjectFromMenu(project: VideoProject) {
@@ -596,13 +732,20 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         regroupJob?.cancel()
         _translationBanner.value = TranslationBannerState.Idle
         _regroupBanner.value = RegroupBannerState.Idle
+        _pendingRememberCorrection.value = null
+        dismissSimilarSuggestion()
         exitMultiSelectMode()
         clearUndoStack()
         _actionLineId.value = null
         _splitLineId.value = null
         _editingLineId.value = null
         _timingTarget.value = null
-        _activeProject.value = project
+        val normalizedProject = project.copy(
+            originalLyrics = project.originalLyrics.ifEmpty { project.lyrics },
+            originalHeardWords = project.originalHeardWords.ifEmpty { project.heardWords },
+            heardWords = project.originalHeardWords.ifEmpty { project.heardWords }
+        )
+        _activeProject.value = normalizedProject
         _exportState.value = ExportUiState()
         _displayMode.value = LyricDisplayMode.ORIGINAL
         val initialPos = project.lyrics.getOrNull(1)?.startMs ?: project.lyrics.firstOrNull()?.startMs ?: 0L
@@ -624,11 +767,359 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
 
     fun deleteProject(projectId: String) {
         viewModelScope.launch {
+            val existing = repository.getProject(projectId)
+            PostReminderManager.cancelReminder(getApplication(), projectId)
+            YouTubeUploadWorker.cancel(getApplication(), projectId)
+            if (existing?.exportedVideoPath != null) {
+                runCatching {
+                    val exportsDir = File(getApplication<Application>().filesDir, "exports").canonicalFile
+                    val videoFile = File(existing.exportedVideoPath).canonicalFile
+                    if (videoFile.path.startsWith(exportsDir.path + File.separator) && videoFile.exists()) {
+                        videoFile.delete()
+                    }
+                }
+            }
             repository.deleteProject(projectId)
             if (_activeProject.value?.id == projectId) {
                 _activeProject.value = null
             }
         }
+    }
+
+    fun onYouTubeConnected() {
+        settingsStore.setYouTubeConnected(true)
+        _youtubeAuthError.value = null
+        Toast.makeText(
+            getApplication(),
+            getApplication<Application>().getString(R.string.yt_toast_connected),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun setYouTubeAuthError(message: String?) {
+        _youtubeAuthError.value = message
+    }
+
+    fun clearYouTubeAuthError() {
+        _youtubeAuthError.value = null
+    }
+
+    fun disconnectYouTube() {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            YouTubeAuthManager.disconnect(app)
+            settingsStore.setYouTubeConnected(false)
+            _youtubeAuthError.value = null
+            Toast.makeText(app, app.getString(R.string.yt_toast_disconnected), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun startYouTubeUpload(
+        projectId: String,
+        title: String,
+        description: String,
+        madeForKids: Boolean,
+        publishAtMs: Long?
+    ) {
+        val app = getApplication<Application>()
+        val cleanTitle = title.trim().take(YouTubeUploadClient.MAX_TITLE_LENGTH)
+        val cleanDesc = description.trim().take(YouTubeUploadClient.MAX_DESCRIPTION_LENGTH)
+        if (cleanTitle.isEmpty()) return
+
+        viewModelScope.launch {
+            val target = repository.getProject(projectId)
+                ?: _activeProject.value?.takeIf { it.id == projectId }
+                ?: return@launch
+
+            // Duplicate upload safeguard: if already uploaded, never enqueue again.
+            if (!target.youtubeVideoId.isNullOrBlank()) {
+                return@launch
+            }
+
+            val updated = target.copy(
+                youtubeTitle = cleanTitle,
+                youtubeDescription = cleanDesc,
+                youtubeMadeForKids = madeForKids,
+                youtubePublishAtMs = publishAtMs,
+                youtubeUploadStatus = YouTubeUploadStatus.UPLOADING,
+                youtubeUploadProgress = target.youtubeUploadProgress.coerceIn(0, 99),
+                youtubeErrorMessage = null,
+                youtubeStatusDetail = null,
+                updatedAt = System.currentTimeMillis()
+            )
+            _activeProject.update { current ->
+                if (current?.id == projectId) updated else current
+            }
+            saveMutex.withLock {
+                val existing = repository.getProject(projectId)
+                if (existing != null) {
+                    repository.updateYouTubeDraftAndStatus(
+                        id = projectId,
+                        title = cleanTitle,
+                        description = cleanDesc,
+                        madeForKids = madeForKids,
+                        publishAtMs = publishAtMs,
+                        status = YouTubeUploadStatus.UPLOADING,
+                        progress = updated.youtubeUploadProgress,
+                        errorMessage = null,
+                        statusDetail = null
+                    )
+                } else {
+                    repository.saveProject(updated)
+                }
+            }
+            YouTubeUploadWorker.enqueue(app, projectId)
+            Toast.makeText(app, app.getString(R.string.yt_toast_upload_started), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun retryYouTubeUpload(projectId: String) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val target = repository.getProject(projectId)
+                ?: _activeProject.value?.takeIf { it.id == projectId }
+                ?: return@launch
+            if (!target.youtubeVideoId.isNullOrBlank()) return@launch
+            saveMutex.withLock {
+                repository.updateYouTubeProgress(
+                    id = projectId,
+                    status = YouTubeUploadStatus.UPLOADING,
+                    progress = target.youtubeUploadProgress.coerceIn(0, 99),
+                    errorMessage = null
+                )
+            }
+            YouTubeUploadWorker.enqueue(app, projectId)
+            Toast.makeText(app, app.getString(R.string.yt_toast_upload_started), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun cancelYouTubeUpload(projectId: String) {
+        val app = getApplication<Application>()
+        YouTubeUploadWorker.cancel(app, projectId)
+        viewModelScope.launch {
+            val target = repository.getProject(projectId)
+                ?: _activeProject.value?.takeIf { it.id == projectId }
+                ?: return@launch
+            if (!target.youtubeVideoId.isNullOrBlank()) return@launch
+            // Keep youtubeUploadSessionUri so retrying resumes instead of creating a duplicate.
+            saveMutex.withLock {
+                repository.updateYouTubeProgress(
+                    id = projectId,
+                    status = YouTubeUploadStatus.FAILED,
+                    progress = target.youtubeUploadProgress,
+                    errorMessage = "Upload cancelled. Tap Retry to resume where it stopped."
+                )
+            }
+        }
+    }
+
+    fun refreshYouTubeStatus(
+        projectId: String,
+        onNeedsResolution: ((android.app.PendingIntent) -> Unit)? = null
+    ) {
+        val app = getApplication<Application>()
+        if (_isCheckingYouTubeStatus.value) return
+        viewModelScope.launch {
+            val target = repository.getProject(projectId)
+                ?: _activeProject.value?.takeIf { it.id == projectId }
+                ?: return@launch
+            val videoId = target.youtubeVideoId?.takeIf { it.isNotBlank() } ?: return@launch
+            _isCheckingYouTubeStatus.value = true
+            try {
+                val token = YouTubeAuthManager.getCachedTokenIfFresh() ?: when (
+                    val auth = YouTubeAuthManager.authorize(app)
+                ) {
+                    is YouTubeAuthOutcome.Authorized -> auth.accessToken
+                    is YouTubeAuthOutcome.NeedsResolution -> {
+                        onNeedsResolution?.invoke(auth.pendingIntent)
+                        return@launch
+                    }
+                    is YouTubeAuthOutcome.NotConfigured -> {
+                        _youtubeAuthError.value = auth.message
+                        Toast.makeText(app, auth.message, Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    is YouTubeAuthOutcome.Cancelled -> return@launch
+                    is YouTubeAuthOutcome.Error -> {
+                        Toast.makeText(app, auth.message, Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                }
+                val serverStatus = withContext(Dispatchers.IO) {
+                    YouTubeUploadClient().fetchVideoStatus(token, videoId)
+                }
+                if (serverStatus == null) {
+                    Toast.makeText(
+                        app,
+                        app.getString(R.string.yt_toast_status_unavailable),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                val resolved = YouTubeUploadClient.resolveTruthStatus(
+                    serverStatus = serverStatus,
+                    requestedPublicNow = target.youtubePublishAtMs == null,
+                    requestedPublishAtMs = target.youtubePublishAtMs
+                )
+                saveMutex.withLock {
+                    repository.updateYouTubeUploadOutcome(
+                        id = projectId,
+                        videoId = videoId,
+                        sessionUri = null,
+                        status = resolved.status,
+                        progress = 100,
+                        publishAtMs = resolved.publishAtMs,
+                        errorMessage = if (resolved.status == YouTubeUploadStatus.FAILED) resolved.detail else null,
+                        statusDetail = resolved.detail
+                    )
+                }
+                val labelRes = when (resolved.status) {
+                    YouTubeUploadStatus.SCHEDULED -> R.string.yt_status_scheduled
+                    YouTubeUploadStatus.POSTED -> R.string.yt_status_posted
+                    YouTubeUploadStatus.PRIVATE -> R.string.yt_status_private
+                    else -> R.string.yt_status_failed
+                }
+                Toast.makeText(
+                    app,
+                    app.getString(R.string.yt_toast_status_updated, app.getString(labelRes)),
+                    Toast.LENGTH_SHORT
+                ).show()
+            } finally {
+                _isCheckingYouTubeStatus.value = false
+            }
+        }
+    }
+
+    fun onAppResumed() {
+        _alarmResumeTick.update { it + 1 }
+    }
+
+    fun updateProjectCaption(projectId: String, caption: String) {
+        _activeProject.update { current ->
+            if (current?.id == projectId) {
+                current.copy(caption = caption, updatedAt = System.currentTimeMillis())
+            } else current
+        }
+        viewModelScope.launch {
+            saveMutex.withLock {
+                repository.updateCaption(projectId, caption)
+            }
+        }
+    }
+
+    fun schedulePostReminder(projectId: String, triggerAtMs: Long, captionOverride: String? = null) {
+        val app = getApplication<Application>()
+        if (captionOverride != null) {
+            updateProjectCaption(projectId, captionOverride)
+        }
+        val outcome = PostReminderManager.scheduleReminder(app, projectId, triggerAtMs)
+        _activeProject.update { current ->
+            if (current?.id == projectId) {
+                current.copy(
+                    caption = captionOverride ?: current.caption,
+                    reminderAtMs = outcome.triggerAtMs,
+                    updatedAt = System.currentTimeMillis()
+                )
+            } else current
+        }
+        viewModelScope.launch {
+            saveMutex.withLock {
+                val existing = repository.getProject(projectId)
+                if (existing != null) {
+                    if (captionOverride != null) {
+                        repository.updateCaption(projectId, captionOverride)
+                    }
+                    repository.updateReminder(projectId, outcome.triggerAtMs)
+                } else {
+                    val active = _activeProject.value?.takeIf { it.id == projectId }
+                    if (active != null) {
+                        repository.saveProject(active)
+                    }
+                }
+            }
+        }
+        val formatted = PostReminderManager.formatReminderDateTime(outcome.triggerAtMs)
+        val msg = if (outcome.isExact) {
+            app.getString(R.string.post_toast_reminder_saved, formatted)
+        } else {
+            app.getString(R.string.post_toast_reminder_saved_approx, formatted)
+        }
+        Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    fun cancelPostReminder(projectId: String) {
+        val app = getApplication<Application>()
+        PostReminderManager.cancelReminder(app, projectId)
+        _activeProject.update { current ->
+            if (current?.id == projectId) {
+                current.copy(reminderAtMs = null, updatedAt = System.currentTimeMillis())
+            } else current
+        }
+        viewModelScope.launch {
+            saveMutex.withLock {
+                repository.updateReminder(projectId, null)
+            }
+        }
+        Toast.makeText(app, app.getString(R.string.post_toast_reminder_cancelled), Toast.LENGTH_SHORT).show()
+    }
+
+    fun handleReminderPostIntent(projectId: String) {
+        val app = getApplication<Application>()
+        PostReminderManager.dismissNotification(app, projectId)
+        viewModelScope.launch {
+            val project = repository.getProject(projectId) ?: _activeProject.value?.takeIf { it.id == projectId }
+            if (project == null) {
+                Toast.makeText(app, app.getString(R.string.post_toast_video_missing), Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val launchResult = PostReminderManager.shareVideo(
+                context = app,
+                project = project,
+                preferTikTok = true
+            )
+            if (launchResult !is ShareLaunchResult.MissingVideoFile) {
+                saveMutex.withLock {
+                    repository.updateReminder(project.id, null)
+                }
+                _activeProject.update { current ->
+                    if (current?.id == project.id) current.copy(reminderAtMs = null) else current
+                }
+            }
+            showShareToast(launchResult)
+        }
+    }
+
+    fun shareProject(project: VideoProject, captionOverride: String? = null) {
+        val app = getApplication<Application>()
+        val updated = if (captionOverride != null) {
+            updateProjectCaption(project.id, captionOverride)
+            project.copy(caption = captionOverride)
+        } else project
+        val result = PostReminderManager.shareVideo(
+            context = app,
+            project = updated,
+            preferTikTok = false
+        )
+        showShareToast(result)
+    }
+
+    private fun showShareToast(result: ShareLaunchResult) {
+        val app = getApplication<Application>()
+        val messageRes = when (result) {
+            is ShareLaunchResult.OpenedShareSheet -> when {
+                result.tiktokMissing && result.captionCopied -> R.string.post_toast_tiktok_missing_copied
+                result.tiktokMissing -> R.string.post_toast_tiktok_missing
+                result.captionCopied -> R.string.post_toast_caption_copied_share
+                else -> R.string.post_toast_ready_share
+            }
+            is ShareLaunchResult.OpenedTikTok -> if (result.captionCopied) {
+                R.string.post_toast_caption_copied_tiktok
+            } else {
+                R.string.post_toast_opening_tiktok
+            }
+            ShareLaunchResult.MissingVideoFile -> R.string.post_toast_video_missing
+        }
+        Toast.makeText(app, app.getString(messageRes), Toast.LENGTH_SHORT).show()
     }
 
     fun setDisplayMode(mode: LyricDisplayMode) {
@@ -728,11 +1219,41 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openTimingModal(lineId: String, isEndTime: Boolean) {
+        val line = _activeProject.value?.lyrics?.firstOrNull { it.id == lineId }
+        timingSessionLineId = line?.id
+        timingSessionIsEndTime = isEndTime
+        timingSessionInitialMs = if (isEndTime) line?.endMs ?: 0L else line?.startMs ?: 0L
+        timingSessionMovedFollowing = false
         _timingTarget.value = TimingEditTarget(lineId = lineId, isEndTime = isEndTime)
     }
 
     fun closeTimingModal() {
+        val lineId = timingSessionLineId
+        val isEnd = timingSessionIsEndTime
+        val initialMs = timingSessionInitialMs
+        val movedFollowing = timingSessionMovedFollowing
+        timingSessionLineId = null
+        timingSessionMovedFollowing = false
         _timingTarget.value = null
+
+        if (lineId != null && !movedFollowing) {
+            val project = _activeProject.value ?: return
+            val line = project.lyrics.firstOrNull { it.id == lineId } ?: return
+            val finalMs = if (isEnd) line.endMs else line.startMs
+            val netDelta = finalMs - initialMs
+            if (netDelta != 0L) {
+                val matches = SimilarLineMatcher.findForTimingNudge(
+                    currentLines = project.lyrics,
+                    originalLyrics = project.originalLyrics,
+                    originalHeardWords = project.originalHeardWords.ifEmpty { project.heardWords },
+                    sourceLine = line,
+                    isEndTime = isEnd,
+                    deltaMs = netDelta,
+                    durationMs = project.durationMs
+                )
+                postSimilarSuggestion(SimilarChangeType.TIMING_NUDGE, matches)
+            }
+        }
     }
 
     fun shiftLineTime(
@@ -745,6 +1266,9 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         val lines = currentProject.lyrics
         val idx = lines.indexOfFirst { it.id == lineId }
         if (idx == -1) return
+        if (timingSessionLineId == lineId && moveFollowing) {
+            timingSessionMovedFollowing = true
+        }
 
         val line = lines[idx]
         val prev = lines.getOrNull(idx - 1)
@@ -851,6 +1375,10 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         playback.playRange(line.startMs, line.endMs)
     }
 
+    fun playTimeRange(startMs: Long, endMs: Long) {
+        playback.playRange(startMs, max(startMs + 400L, endMs))
+    }
+
     fun openEditLineDialog(lineId: String) {
         _editingLineId.value = lineId
     }
@@ -903,14 +1431,47 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
                 )
             } else line
         }
-        _activeProject.value = currentProject.copy(lyrics = updated, updatedAt = System.currentTimeMillis())
+        val updatedProject = currentProject.copy(lyrics = updated, updatedAt = System.currentTimeMillis())
+        _activeProject.value = updatedProject
         persistActiveImmediately()
+
+        val similarMatches = SimilarLineMatcher.findForWordEdit(
+            currentLines = updated,
+            originalLyrics = currentProject.originalLyrics,
+            originalHeardWords = currentProject.originalHeardWords.ifEmpty { currentProject.heardWords },
+            sourceOldLine = existing,
+            newOriginalText = trimmedOriginal,
+            newEnglishText = trimmedEnglish,
+            originalTextChanged = originalChanged,
+            englishTextChanged = englishEditedByUser
+        )
+        postSimilarSuggestion(SimilarChangeType.WORDS, similarMatches)
+
+        if (originalChanged) {
+            maybeOfferRememberCorrection(existing.originalText, trimmedOriginal)
+        }
 
         if (originalChanged && !englishEditedByUser &&
             (_displayMode.value == LyricDisplayMode.ENGLISH || _displayMode.value == LyricDisplayMode.BOTH)
         ) {
             translateMissingOrChangedLines()
         }
+    }
+
+    private fun maybeOfferRememberCorrection(beforeText: String, afterText: String) {
+        val candidate = MyWordsMatcher.extractWordCorrection(beforeText, afterText) ?: return
+        if (candidate.normalizedKey in promptedCorrectionKeys) return
+
+        val normalizedHeard = MyWordsMatcher.normalizePhrase(candidate.heardText)
+        val alreadySaved = myWords.value.any { entry ->
+            MyWordsMatcher.normalizePhrase(entry.heardText) == normalizedHeard &&
+                entry.correctText.trim() == candidate.correctText
+        }
+        if (alreadySaved) {
+            promptedCorrectionKeys.add(candidate.normalizedKey)
+            return
+        }
+        _pendingRememberCorrection.value = candidate
     }
 
     fun addLyricLine() {
@@ -1023,6 +1584,16 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         _actionLineId.value = null
         _activeProject.value = project.copy(lyrics = updated, updatedAt = System.currentTimeMillis())
         persistActiveImmediately()
+
+        val similarSplits = SimilarLineMatcher.findForSplit(
+            currentLines = updated,
+            originalLyrics = project.originalLyrics,
+            originalHeardWords = project.originalHeardWords.ifEmpty { project.heardWords },
+            sourceLineBeforeSplit = line,
+            splitAfterWordIndex = safeSplit,
+            excludedLineIds = setOf(firstLine.id, secondLine.id)
+        )
+        postSimilarSuggestion(SimilarChangeType.SPLIT, similarSplits)
         return true
     }
 
@@ -1055,6 +1626,16 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         _actionLineId.value = null
         _activeProject.value = project.copy(lyrics = updated, updatedAt = System.currentTimeMillis())
         persistActiveImmediately()
+
+        val similarJoins = SimilarLineMatcher.findForJoin(
+            currentLines = updated,
+            originalLyrics = project.originalLyrics,
+            originalHeardWords = project.originalHeardWords.ifEmpty { project.heardWords },
+            sourceFirstBeforeJoin = current,
+            sourceSecondBeforeJoin = next,
+            excludedLineIds = setOf(merged.id)
+        )
+        postSimilarSuggestion(SimilarChangeType.JOIN, similarJoins)
         return true
     }
 
@@ -1071,17 +1652,22 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
 
         val projectId = project.id
         val audioFile = project.localAudioPath.takeIf { it.isNotBlank() }?.let { File(it) }
+        val originalWords = project.originalHeardWords.ifEmpty { project.heardWords }
         regroupJob?.cancel()
         regroupJob = viewModelScope.launch {
             _regroupBanner.value = RegroupBannerState.Working("Getting ready")
+            val savedMyWordNames = myWordsRepository.getAllEntries()
+                .map { it.correctText }
+                .filter { it.isNotBlank() }
             when (
                 val outcome = lyricsService.regroupExistingLines(
                     apiKey = apiKey,
                     audioFile = audioFile,
                     title = project.title,
                     artist = project.artist,
-                    existingWords = project.heardWords,
+                    existingWords = originalWords,
                     existingLines = project.lyrics,
+                    helpfulNames = savedMyWordNames,
                     onStatus = { status ->
                         _regroupBanner.value = RegroupBannerState.Working(status)
                     }
@@ -1091,14 +1677,14 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
                     var changed = false
                     _activeProject.update { current ->
                         if (current?.id != projectId) return@update current
-                        if (outcome.lines == current.lyrics && outcome.heardWords == current.heardWords) {
+                        if (outcome.lines == current.lyrics) {
                             current
                         } else {
                             pushUndoSnapshot(current.lyrics)
                             changed = true
+                            // Never overwrite originalLyrics or originalHeardWords.
                             current.copy(
                                 lyrics = outcome.lines,
-                                heardWords = outcome.heardWords,
                                 updatedAt = System.currentTimeMillis()
                             )
                         }
@@ -1134,6 +1720,52 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
 
     fun consumeRegroupFeedback() {
         _regroupFeedback.value = null
+    }
+
+    /**
+     * Replaces lyrics with the user's pasted lines, keeping spelling and line breaks exact.
+     * Matches timing against already-saved heardWords (or estimated words from current lines)
+     * locally with zero audio re-upload. Unmatched lines are marked needsCheck = true.
+     * Supports full Undo.
+     */
+    fun applyCorrectLyrics(rawText: String): PasteLyricsResult {
+        val project = _activeProject.value ?: return PasteLyricsResult(0, 0)
+        val wordSource = project.originalHeardWords
+            .ifEmpty { project.heardWords }
+            .ifEmpty {
+                com.example.data.LyricAlignment.buildEstimatedWordsFromLines(
+                    project.originalLyrics.ifEmpty { project.lyrics }
+                )
+            }
+        val aligned = if (wordSource.isNotEmpty()) {
+            com.example.data.LyricAlignment.alignWordsToLines(
+                rawWordsText = rawText,
+                heardWords = wordSource,
+                durationMs = project.durationMs
+            )
+        } else {
+            distributePlainLyrics(rawText, project.durationMs).map { it.copy(needsCheck = true) }
+        }
+        if (aligned.isEmpty()) return PasteLyricsResult(0, 0)
+
+        pushUndoSnapshot(project.lyrics)
+        exitMultiSelectMode()
+        _editingLineId.value = null
+        _actionLineId.value = null
+        _splitLineId.value = null
+        _timingTarget.value = null
+        _activeProject.value = project.copy(
+            lyrics = aligned,
+            updatedAt = System.currentTimeMillis()
+        )
+        persistActiveImmediately()
+        if (_displayMode.value == LyricDisplayMode.ENGLISH || _displayMode.value == LyricDisplayMode.BOTH) {
+            translateMissingOrChangedLines()
+        }
+        return PasteLyricsResult(
+            totalLines = aligned.size,
+            needsCheckCount = aligned.count { it.needsCheck }
+        )
     }
 
     fun enterMultiSelectMode() {
@@ -1191,6 +1823,239 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         return slice.size
     }
 
+    /**
+     * Replaces the original wording on every currently selected line while keeping
+     * each line's own startMs and endMs strictly untouched. One Undo reverses all of them.
+     */
+    fun applyWordingToSelectedLines(newOriginalText: String): Int {
+        val project = _activeProject.value ?: return 0
+        val cleanText = newOriginalText.trim()
+        if (cleanText.isEmpty()) return 0
+        val selected = _selectedLineIds.value
+        if (selected.isEmpty()) return 0
+
+        var changedCount = 0
+        val updated = project.lyrics.map { line ->
+            if (line.id in selected && line.originalText.trim() != cleanText) {
+                changedCount += 1
+                line.copy(
+                    originalText = cleanText,
+                    needsCheck = false,
+                    translatedFromOriginal = ""
+                )
+            } else {
+                line
+            }
+        }
+        if (changedCount == 0) {
+            exitMultiSelectMode()
+            return 0
+        }
+
+        pushUndoSnapshot(project.lyrics)
+        exitMultiSelectMode()
+        dismissSimilarSuggestion()
+        _activeProject.value = project.copy(lyrics = updated, updatedAt = System.currentTimeMillis())
+        persistActiveImmediately()
+
+        if (_displayMode.value == LyricDisplayMode.ENGLISH || _displayMode.value == LyricDisplayMode.BOTH) {
+            translateMissingOrChangedLines()
+        }
+        return changedCount
+    }
+
+    private fun postSimilarSuggestion(
+        changeType: SimilarChangeType,
+        matches: List<SimilarLineMatch>
+    ) {
+        if (matches.isEmpty()) {
+            _similarSuggestion.value = null
+            _isSimilarReviewOpen.value = false
+            return
+        }
+        val summary = if (matches.size == 1) {
+            "Found 1 similar line"
+        } else {
+            "Found ${matches.size} similar lines"
+        }
+        _similarSuggestion.value = SimilarChangeSuggestion(
+            changeType = changeType,
+            summaryText = summary,
+            matches = matches
+        )
+        _isSimilarReviewOpen.value = false
+    }
+
+    fun openSimilarReview() {
+        if (_similarSuggestion.value != null) {
+            _isSimilarReviewOpen.value = true
+        }
+    }
+
+    fun closeSimilarReview() {
+        _isSimilarReviewOpen.value = false
+    }
+
+    fun dismissSimilarSuggestion() {
+        _similarSuggestion.value = null
+        _isSimilarReviewOpen.value = false
+    }
+
+    /**
+     * Applies every user-ticked suggestion in one batch with a single Undo snapshot.
+     * Never copies start/end times from another line.
+     * Re-runs translation on changed lines when Original/English/Both is set to English or Both.
+     */
+    fun applySelectedSimilarMatches(selectedMatchIds: Set<String>): Int {
+        val project = _activeProject.value ?: return 0
+        val suggestion = _similarSuggestion.value ?: return 0
+        val chosen = suggestion.matches.filter { it.id in selectedMatchIds }
+        if (chosen.isEmpty()) {
+            dismissSimilarSuggestion()
+            return 0
+        }
+
+        val mutable = project.lyrics.toMutableList()
+        var appliedCount = 0
+        var anyOriginalChanged = false
+
+        when (suggestion.changeType) {
+            SimilarChangeType.WORDS -> {
+                for (match in chosen) {
+                    val idx = mutable.indexOfFirst { it.id == match.lineId }
+                    if (idx == -1) continue
+                    val curr = mutable[idx]
+                    val targetOriginal = match.newOriginalText ?: curr.originalText
+                    val targetEnglish = match.newEnglishText ?: curr.englishText
+                    val origChanged = curr.originalText.trim() != targetOriginal.trim()
+                    val engEdited = match.newEnglishText != null && curr.englishText.trim() != targetEnglish.trim()
+                    val newTranslatedFrom = when {
+                        engEdited && targetEnglish.isNotEmpty() -> targetOriginal.trim()
+                        origChanged -> ""
+                        else -> curr.translatedFromOriginal
+                    }
+                    mutable[idx] = curr.copy(
+                        originalText = targetOriginal.trim(),
+                        englishText = targetEnglish.trim(),
+                        needsCheck = false,
+                        translatedFromOriginal = newTranslatedFrom
+                    )
+                    if (origChanged) anyOriginalChanged = true
+                    appliedCount += 1
+                }
+            }
+
+            SimilarChangeType.SPLIT -> {
+                val sortedDesc = chosen.mapNotNull { match ->
+                    val idx = mutable.indexOfFirst { it.id == match.lineId }
+                    if (idx == -1) null else idx to match
+                }.sortedByDescending { it.first }
+
+                for ((idx, match) in sortedDesc) {
+                    val firstText = match.splitFirstText ?: continue
+                    val secondText = match.splitSecondText ?: continue
+                    val curr = mutable[idx]
+                    val firstLine = curr.copy(
+                        startMs = match.splitFirstStartMs,
+                        endMs = match.splitFirstEndMs,
+                        originalText = firstText,
+                        needsCheck = false,
+                        translatedFromOriginal = ""
+                    )
+                    val secondLine = LyricLine(
+                        startMs = match.splitSecondStartMs,
+                        endMs = match.splitSecondEndMs,
+                        originalText = secondText,
+                        englishText = "",
+                        needsCheck = false,
+                        translatedFromOriginal = ""
+                    )
+                    mutable[idx] = firstLine
+                    mutable.add(idx + 1, secondLine)
+                    anyOriginalChanged = true
+                    appliedCount += 1
+                }
+            }
+
+            SimilarChangeType.JOIN -> {
+                val sortedDesc = chosen.mapNotNull { match ->
+                    val firstIdx = mutable.indexOfFirst { it.id == match.lineId }
+                    val secondId = match.secondaryLineId ?: return@mapNotNull null
+                    if (firstIdx == -1 || firstIdx >= mutable.lastIndex) return@mapNotNull null
+                    if (mutable[firstIdx + 1].id != secondId) return@mapNotNull null
+                    firstIdx to match
+                }.sortedByDescending { it.first }
+
+                for ((firstIdx, match) in sortedDesc) {
+                    val first = mutable[firstIdx]
+                    val mergedText = match.joinMergedText ?: continue
+                    val mergedEnglish = match.joinMergedEnglish.orEmpty()
+                    mutable[firstIdx] = first.copy(
+                        startMs = match.joinStartMs,
+                        endMs = match.joinEndMs,
+                        originalText = mergedText,
+                        englishText = mergedEnglish,
+                        needsCheck = false,
+                        translatedFromOriginal = ""
+                    )
+                    mutable.removeAt(firstIdx + 1)
+                    anyOriginalChanged = true
+                    appliedCount += 1
+                }
+            }
+
+            SimilarChangeType.TIMING_NUDGE -> {
+                val maxDuration = max(
+                    project.durationMs.coerceAtLeast(1_000L),
+                    mutable.maxOfOrNull { it.endMs } ?: 1_000L
+                )
+                for (match in chosen) {
+                    val idx = mutable.indexOfFirst { it.id == match.lineId }
+                    if (idx == -1) continue
+                    val curr = mutable[idx]
+                    val prev = mutable.getOrNull(idx - 1)
+                    val next = mutable.getOrNull(idx + 1)
+                    val minDur = min(MIN_LINE_DURATION_MS, (curr.endMs - curr.startMs).coerceAtLeast(100L))
+                    if (match.timingIsEndTime) {
+                        val minEnd = (curr.startMs + minDur).coerceAtMost(maxDuration)
+                        val maxEnd = (next?.startMs ?: maxDuration).coerceAtLeast(minEnd)
+                        val newEnd = (curr.endMs + match.timingShiftDeltaMs).coerceIn(minEnd, maxEnd)
+                        if (newEnd != curr.endMs) {
+                            mutable[idx] = curr.copy(endMs = newEnd, needsCheck = false)
+                            appliedCount += 1
+                        }
+                    } else {
+                        val minStart = (prev?.endMs ?: 0L).coerceAtLeast(0L)
+                        val maxStart = (curr.endMs - minDur).coerceAtLeast(minStart)
+                        val newStart = if (minStart <= maxStart) {
+                            (curr.startMs + match.timingShiftDeltaMs).coerceIn(minStart, maxStart)
+                        } else {
+                            (curr.startMs + match.timingShiftDeltaMs).coerceIn(0L, (curr.endMs - minDur).coerceAtLeast(0L))
+                        }
+                        if (newStart != curr.startMs) {
+                            mutable[idx] = curr.copy(startMs = newStart, needsCheck = false)
+                            appliedCount += 1
+                        }
+                    }
+                }
+            }
+        }
+
+        dismissSimilarSuggestion()
+        if (appliedCount == 0) return 0
+
+        pushUndoSnapshot(project.lyrics)
+        _activeProject.value = project.copy(lyrics = mutable.toList(), updatedAt = System.currentTimeMillis())
+        persistActiveImmediately()
+
+        if (anyOriginalChanged &&
+            (_displayMode.value == LyricDisplayMode.ENGLISH || _displayMode.value == LyricDisplayMode.BOTH)
+        ) {
+            translateMissingOrChangedLines()
+        }
+        return appliedCount
+    }
+
     fun removeLyricLine(lineId: String) {
         val project = _activeProject.value ?: return
         if (project.lyrics.none { it.id == lineId }) return
@@ -1218,6 +2083,7 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         _splitLineId.value = null
         _timingTarget.value = null
         exitMultiSelectMode()
+        dismissSimilarSuggestion()
         _activeProject.value = project.copy(lyrics = previous, updatedAt = System.currentTimeMillis())
         persistActiveImmediately()
         return true
@@ -1294,13 +2160,19 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         _exportState.value = ExportUiState()
     }
 
-    fun dismissExportSheet() {
+    fun dismissExportSheet(captionOverride: String? = null) {
         val wasComplete = _exportState.value.isComplete || _exportState.value.result != null
         val finishedProject = _activeProject.value
+        if (captionOverride != null && finishedProject != null) {
+            updateProjectCaption(finishedProject.id, captionOverride)
+        }
         ExportSessionManager.clearState()
         _exportState.value = ExportUiState()
 
-        if (wasComplete && !settingsStore.keepHistory.value && finishedProject != null) {
+        val hasReminder = finishedProject?.reminderAtMs != null
+        val hasYouTubeActivity = finishedProject?.youtubeUploadStatus != null ||
+            !finishedProject?.youtubeVideoId.isNullOrBlank()
+        if (wasComplete && !settingsStore.keepHistory.value && !hasReminder && !hasYouTubeActivity && finishedProject != null) {
             viewModelScope.launch {
                 saveMutex.withLock {
                     repository.deleteProject(finishedProject.id)
@@ -1321,22 +2193,20 @@ class LyricCutViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun shareExportedVideo() {
+    fun shareExportedVideo(captionOverride: String? = null) {
         val project = _activeProject.value ?: return
-        val result = _exportState.value.result ?: ExportSessionManager.state.value.result ?: return
-        val shareUri = result.galleryUri ?: result.shareUri
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "video/mp4"
-            putExtra(Intent.EXTRA_STREAM, shareUri)
-            putExtra(Intent.EXTRA_TITLE, project.title)
-            clipData = ClipData.newUri(getApplication<Application>().contentResolver, project.title, shareUri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val chooser = Intent.createChooser(shareIntent, "Share your short").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        getApplication<Application>().startActivity(chooser)
+        val result = _exportState.value.result ?: ExportSessionManager.state.value.result
+        val updated = if (captionOverride != null) {
+            updateProjectCaption(project.id, captionOverride)
+            project.copy(caption = captionOverride)
+        } else project
+        val shareResult = PostReminderManager.shareVideo(
+            context = getApplication(),
+            project = updated,
+            overrideShareUri = result?.shareUri,
+            preferTikTok = false
+        )
+        showShareToast(shareResult)
     }
 
     private fun persistActiveIfAllowed() {

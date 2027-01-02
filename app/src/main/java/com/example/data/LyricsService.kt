@@ -175,6 +175,7 @@ class LyricsService {
         audioFile: File,
         durationMs: Long,
         referenceWordsOnly: String?,
+        helpfulNames: List<String> = emptyList(),
         onStatus: (String) -> Unit
     ): AiLyricsResult = withContext(Dispatchers.IO) {
         if (durationMs > ModelConfig.MAX_AUDIO_DURATION_MS) {
@@ -245,7 +246,8 @@ class LyricsService {
                     mimeType = fileInfo.mimeType,
                     heardWords = heardWords,
                     title = "",
-                    artist = ""
+                    artist = "",
+                    helpfulNames = helpfulNames
                 )
                 when (grouped) {
                     is FlashGroupingOutcome.Grouped -> grouped.lines
@@ -299,6 +301,7 @@ class LyricsService {
         artist: String,
         existingWords: List<HeardWord>,
         existingLines: List<LyricLine>,
+        helpfulNames: List<String> = emptyList(),
         onStatus: (String) -> Unit
     ): RegroupOutcome = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
@@ -365,7 +368,8 @@ class LyricsService {
                     mimeType = mimeType,
                     heardWords = words,
                     title = title,
-                    artist = artist
+                    artist = artist,
+                    helpfulNames = helpfulNames
                 )
             ) {
                 is FlashGroupingOutcome.Grouped -> RegroupOutcome.Success(
@@ -420,7 +424,8 @@ class LyricsService {
         mimeType: String?,
         heardWords: List<HeardWord>,
         title: String,
-        artist: String
+        artist: String,
+        helpfulNames: List<String> = emptyList()
     ): FlashGroupingOutcome {
         val discovered = resolveLatestStableFlashModel(apiKey)
         if (discovered is ModelDiscoveryOutcome.AuthFailure) {
@@ -469,6 +474,12 @@ class LyricsService {
             appendLine("CRITICAL: Do NOT add, remove, change, or reorder words.")
             appendLine("Return ONLY the 1-based inclusive firstWord and lastWord number of each line inside \"lines\".")
             appendLine("The first line must start at firstWord=1, each next line must start at previous lastWord+1, and the final line must end at lastWord=${heardWords.size}.")
+            val cleanNames = helpfulNames.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(60)
+            if (cleanNames.isNotEmpty()) {
+                appendLine()
+                appendLine("Helpful names and spellings (use ONLY to recognize phrases and group lines better; do NOT change, add, remove, or reorder any heard words):")
+                cleanNames.forEach { appendLine("- $it") }
+            }
             appendLine()
             appendLine("Numbered heard words (1 to ${heardWords.size}):")
             append(numberedWords)

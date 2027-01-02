@@ -95,13 +95,42 @@ data class VideoProject(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val lyrics: List<LyricLine> = emptyList(),
+    val originalLyrics: List<LyricLine> = emptyList(),
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 59_000L,
     val videoStyle: VideoStyle = VideoStyle.DEFAULT,
     val exportedVideoUri: String? = null,
+    val exportedVideoPath: String? = null,
+    val caption: String = "",
+    val reminderAtMs: Long? = null,
+    val youtubeVideoId: String? = null,
+    val youtubeUploadSessionUri: String? = null,
+    val youtubeUploadStatus: YouTubeUploadStatus? = null,
+    val youtubeUploadProgress: Int = 0,
+    val youtubePublishAtMs: Long? = null,
+    val youtubeTitle: String = "",
+    val youtubeDescription: String = "",
+    val youtubeMadeForKids: Boolean? = null,
+    val youtubeErrorMessage: String? = null,
+    val youtubeStatusDetail: String? = null,
     val waveform: List<Float> = emptyList(),
-    val heardWords: List<HeardWord> = emptyList()
+    val heardWords: List<HeardWord> = emptyList(),
+    val originalHeardWords: List<HeardWord> = emptyList()
 )
+
+enum class YouTubeUploadStatus(val value: String, val label: String) {
+    UPLOADING("uploading", "Uploading"),
+    RETRYING("retrying", "Retrying"),
+    SCHEDULED("scheduled", "Scheduled"),
+    POSTED("posted", "Posted"),
+    PRIVATE("private", "Private"),
+    FAILED("failed", "Failed");
+
+    companion object {
+        fun fromValue(value: String?): YouTubeUploadStatus? =
+            if (value.isNullOrBlank()) null else entries.firstOrNull { it.value == value }
+    }
+}
 
 enum class StepStatus {
     DONE,

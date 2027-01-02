@@ -27,16 +27,29 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Alarm
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.OutlinedButton
+import androidx.core.content.ContextCompat
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -71,11 +84,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.R
+import com.example.data.MyWordEntry
 import com.example.data.ProjectStatus
 import com.example.data.VideoProject
 import com.example.data.VideoStyle
+import com.example.data.YouTubeUploadStatus
 import com.example.data.formatRelativeDate
 import com.example.media.LyricVideoRenderer
+import com.example.media.PostReminderManager
 import com.example.media.VideoFontLoader
 import com.example.ui.components.FloatingCircleIconButton
 import com.example.ui.components.LyricToggleSwitch
@@ -84,6 +100,7 @@ import com.example.ui.theme.LyricAccent
 import com.example.ui.theme.LyricBackground
 import com.example.ui.theme.LyricDivider
 import com.example.ui.theme.LyricError
+import com.example.ui.theme.LyricErrorSoft
 import com.example.ui.theme.LyricSurface
 import com.example.ui.theme.LyricSurfaceSubtle
 import com.example.ui.theme.LyricSwitchGreen
@@ -95,16 +112,52 @@ import com.example.ui.theme.LyricTextStyles
 @Composable
 fun MyVideosMenu(
     projects: List<VideoProject>,
+    alarmResumeTick: Int,
     onClose: () -> Unit,
     onNewVideo: () -> Unit,
     onOpenProject: (VideoProject) -> Unit,
     onRenameProject: (String, String) -> Unit,
     onDeleteProject: (String) -> Unit,
-    onOpenSettings: () -> Unit
+    onUpdateCaption: (String, String) -> Unit,
+    onShareProject: (VideoProject, String) -> Unit,
+    onSaveReminder: (VideoProject, Long) -> Unit,
+    onCancelReminder: (VideoProject) -> Unit,
+    onOpenSettings: () -> Unit,
+    youtubeConnected: Boolean = false,
+    youtubeAuthError: String? = null,
+    isCheckingYouTubeStatus: Boolean = false,
+    onConnectYouTube: () -> Unit = {},
+    onStartYouTubeUpload: (projectId: String, title: String, description: String, madeForKids: Boolean, publishAtMs: Long?) -> Unit = { _, _, _, _, _ -> },
+    onRetryYouTubeUpload: (String) -> Unit = {},
+    onCancelYouTubeUpload: (String) -> Unit = {},
+    onRefreshYouTubeStatus: (String) -> Unit = {}
 ) {
     BackHandler(onBack = onClose)
+    val context = LocalContext.current
     var renameTarget by remember { mutableStateOf<VideoProject?>(null) }
     var deleteTarget by remember { mutableStateOf<VideoProject?>(null) }
+    var postTargetId by remember { mutableStateOf<String?>(null) }
+    var youtubeTargetId by remember { mutableStateOf<String?>(null) }
+    val postTarget = postTargetId?.let { id -> projects.firstOrNull { it.id == id } }
+    val youtubeTarget = youtubeTargetId?.let { id -> projects.firstOrNull { it.id == id } }
+
+    var pendingUploadRequest by remember {
+        mutableStateOf<Pair<String, Triple<String, String, Pair<Boolean, Long?>>>?>(null)
+    }
+    val ytNotifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        pendingUploadRequest?.let { (projId, payload) ->
+            onStartYouTubeUpload(
+                projId,
+                payload.first,
+                payload.second,
+                payload.third.first,
+                payload.third.second
+            )
+        }
+        pendingUploadRequest = null
+    }
 
     Column(
         modifier = Modifier
@@ -206,6 +259,9 @@ fun MyVideosMenu(
                     VideoProjectCard(
                         project = project,
                         onOpen = { onOpenProject(project) },
+                        onShareRemind = { postTargetId = project.id },
+                        onScheduleYouTube = { youtubeTargetId = project.id },
+                        onCancelReminder = { onCancelReminder(project) },
                         onRename = { renameTarget = project },
                         onDelete = { deleteTarget = project }
                     )
@@ -265,17 +321,63 @@ fun MyVideosMenu(
             }
         )
     }
+
+    postTarget?.let { target ->
+        FinishedVideoPostDialog(
+            project = target,
+            alarmResumeTick = alarmResumeTick,
+            onCaptionChange = { cap -> onUpdateCaption(target.id, cap) },
+            onShareNow = { proj, cap -> onShareProject(proj, cap) },
+            onSaveReminder = { proj, triggerAtMs -> onSaveReminder(proj, triggerAtMs) },
+            onCancelReminder = { proj -> onCancelReminder(proj) },
+            onDismiss = { postTargetId = null },
+            youtubeButtonLabel = youtubeActionLabel(target),
+            onScheduleYouTube = { proj, _ ->
+                postTargetId = null
+                youtubeTargetId = proj.id
+            }
+        )
+    }
+
+    youtubeTarget?.let { target ->
+        YouTubeScheduleDialog(
+            project = target,
+            youtubeConnected = youtubeConnected,
+            youtubeAuthError = youtubeAuthError,
+            isCheckingStatus = isCheckingYouTubeStatus,
+            onConnectYouTube = onConnectYouTube,
+            onStartUpload = { t, d, kids, publishAtMs ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    pendingUploadRequest = target.id to Triple(t, d, kids to publishAtMs)
+                    ytNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    onStartYouTubeUpload(target.id, t, d, kids, publishAtMs)
+                }
+            },
+            onRetryUpload = { onRetryYouTubeUpload(target.id) },
+            onCancelUpload = { onCancelYouTubeUpload(target.id) },
+            onRefreshStatus = { onRefreshYouTubeStatus(target.id) },
+            onDismiss = { youtubeTargetId = null }
+        )
+    }
 }
 
 @Composable
 private fun VideoProjectCard(
     project: VideoProject,
     onOpen: () -> Unit,
+    onShareRemind: () -> Unit,
+    onScheduleYouTube: () -> Unit,
+    onCancelReminder: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val statusText = if (project.status == ProjectStatus.EXPORTED) {
+    val isExported = project.status == ProjectStatus.EXPORTED
+    val statusText = if (isExported) {
         stringResource(R.string.videos_status_exported)
     } else {
         stringResource(R.string.videos_status_needs_checking)
@@ -317,6 +419,66 @@ private fun VideoProjectCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                project.reminderAtMs?.let { reminderMs ->
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.Alarm,
+                            contentDescription = null,
+                            tint = LyricAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.videos_reminder_chip,
+                                PostReminderManager.formatReminderDateTime(reminderMs)
+                            ),
+                            style = LyricTextStyles.smallRegular,
+                            color = LyricAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                project.youtubeUploadStatus?.let { ytStatus ->
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val ytTint = when (ytStatus) {
+                        YouTubeUploadStatus.POSTED -> LyricSwitchGreen
+                        YouTubeUploadStatus.FAILED -> LyricError
+                        YouTubeUploadStatus.PRIVATE -> LyricTextSecondary
+                        else -> LyricAccent
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudUpload,
+                            contentDescription = null,
+                            tint = ytTint,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = youtubeActionLabel(project),
+                            style = LyricTextStyles.smallRegular,
+                            color = ytTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            if (isExported) {
+                IconButton(
+                    onClick = onShareRemind,
+                    modifier = Modifier.testTag("project_share_${project.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = stringResource(R.string.videos_share_cd, project.title),
+                        tint = LyricAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
             Box {
                 IconButton(
@@ -333,6 +495,31 @@ private fun VideoProjectCard(
                     expanded = expanded,
                     onDismissRequest = { expanded = false }
                 ) {
+                    if (isExported) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.videos_share_remind), style = LyricTextStyles.uiRegular, color = LyricAccent) },
+                            onClick = {
+                                expanded = false
+                                onShareRemind()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(youtubeActionLabel(project), style = LyricTextStyles.uiRegular) },
+                            onClick = {
+                                expanded = false
+                                onScheduleYouTube()
+                            }
+                        )
+                        if (project.reminderAtMs != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.trim_cancel_reminder), style = LyricTextStyles.uiRegular) },
+                                onClick = {
+                                    expanded = false
+                                    onCancelReminder()
+                                }
+                            )
+                        }
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.videos_open), style = LyricTextStyles.uiRegular) },
                         onClick = {
@@ -466,11 +653,18 @@ fun SettingsScreen(
     maskedKeyHint: String,
     keepHistory: Boolean,
     videoStyle: VideoStyle,
+    myWords: List<MyWordEntry>,
     onBack: () -> Unit,
     onSaveKey: (String) -> Unit,
     onClearKey: () -> Unit,
     onKeepHistoryChange: (Boolean) -> Unit,
-    onVideoStyleChange: (VideoStyle) -> Unit
+    onVideoStyleChange: (VideoStyle) -> Unit,
+    onSaveMyWord: (String, String, String?) -> Unit,
+    onDeleteMyWord: (String) -> Unit,
+    youtubeConnected: Boolean = false,
+    youtubeAuthError: String? = null,
+    onConnectYouTube: () -> Unit = {},
+    onDisconnectYouTube: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -479,6 +673,7 @@ fun SettingsScreen(
     var justSaved by remember { mutableStateOf(false) }
     var showKeyHelpDialog by remember { mutableStateOf(false) }
     var showStyleDialog by remember { mutableStateOf(false) }
+    var showMyWordsDialog by remember { mutableStateOf(false) }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -517,7 +712,9 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
-                .padding(top = 6.dp)
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(top = 6.dp, bottom = 24.dp)
         ) {
             // Card 1: Google AI key
             Surface(
@@ -696,7 +893,139 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            // Card 4: My words saved corrections
+            Surface(
+                onClick = { showMyWordsDialog = true },
+                shape = RoundedCornerShape(22.dp),
+                color = LyricSurface,
+                shadowElevation = 1.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_my_words_row")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 18.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_my_words),
+                        style = LyricTextStyles.uiSemiBold,
+                        color = LyricTextPrimary
+                    )
+                    Text(
+                        text = when (myWords.size) {
+                            0 -> stringResource(R.string.settings_my_words_empty_count)
+                            1 -> stringResource(R.string.settings_my_words_count_one)
+                            else -> stringResource(R.string.settings_my_words_count_many, myWords.size)
+                        },
+                        style = LyricTextStyles.uiRegular,
+                        color = LyricTextSecondary
+                    )
+                }
+            }
+
+            // Card 5: YouTube connection (direct from phone, no client secret)
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = LyricSurface,
+                shadowElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Outlined.CloudUpload,
+                                contentDescription = null,
+                                tint = if (youtubeConnected) LyricSwitchGreen else LyricAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = stringResource(R.string.yt_settings_title),
+                                style = LyricTextStyles.uiSemiBold,
+                                color = LyricTextPrimary
+                            )
+                        }
+                        Text(
+                            text = if (youtubeConnected) {
+                                stringResource(R.string.yt_settings_connected)
+                            } else {
+                                stringResource(R.string.yt_settings_not_connected)
+                            },
+                            style = LyricTextStyles.smallMedium,
+                            color = if (youtubeConnected) LyricSwitchGreen else LyricTextSecondary,
+                            modifier = Modifier.testTag("settings_youtube_status")
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.yt_settings_helper),
+                        style = LyricTextStyles.smallRegular,
+                        color = LyricTextSecondary
+                    )
+                    if (!youtubeAuthError.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = LyricErrorSoft,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = youtubeAuthError,
+                                style = LyricTextStyles.smallRegular,
+                                color = LyricError,
+                                modifier = Modifier
+                                    .padding(12.dp)
+                                    .testTag("settings_youtube_error")
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    if (youtubeConnected) {
+                        OutlinedButton(
+                            onClick = onDisconnectYouTube,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.5.dp, LyricError.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = LyricError),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_youtube_disconnect_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.yt_disconnect_button),
+                                style = LyricTextStyles.uiSemiBold
+                            )
+                        }
+                    } else {
+                        PillPrimaryButton(
+                            text = stringResource(R.string.yt_connect_button),
+                            onClick = onConnectYouTube,
+                            testTag = "settings_youtube_connect_button",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
         }
+    }
+
+    if (showMyWordsDialog) {
+        MyWordsDialog(
+            entries = myWords,
+            onDismiss = { showMyWordsDialog = false },
+            onSaveEntry = onSaveMyWord,
+            onDeleteEntry = onDeleteMyWord
+        )
     }
 
     if (showKeyHelpDialog) {

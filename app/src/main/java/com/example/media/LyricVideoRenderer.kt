@@ -65,26 +65,27 @@ object LyricVideoRenderer {
     const val CANVAS_WIDTH = 1080
     const val CANVAS_HEIGHT = 1920
 
-    // Safe zones for TikTok / Shorts / Reels overlays
-    private const val LEFT_MARGIN = 72f
-    private const val RIGHT_MARGIN = 150f
-    private const val MAX_TEXT_WIDTH = 858 // 1080 - 72 - 150
-    private const val TOP_SAFE_EMPTY_Y = 200f
-    private const val BOTTOM_SAFE_Y = 1500f // 1920 - 420
+    // Safe zones: left margin 90px, right edge of text 890px (width 800px), nothing below y=1520
+    private const val LEFT_MARGIN = 90f
+    private const val RIGHT_EDGE_X = 890f
+    private const val MAX_TEXT_WIDTH = 800 // 890 - 90
 
-    // Lyrics area: y=220 to y=1330, left aligned; current line starts around y=620
-    private const val LYRICS_TOP_Y = 220f
-    private const val LYRICS_BOTTOM_Y = 1330f
-    const val ANCHOR_Y = 620f
-
-    // Title & artist block: starts at y=1380, shown for the whole video, stays above y=1500
-    private const val TITLE_TOP_Y = 1380f
+    // Title & artist block: top left starting at y=240, shown for the whole video
+    private const val TITLE_TOP_Y = 240f
     private const val TITLE_ARTIST_GAP_PX = 8f
 
+    // Lyrics area: y=390 to y=1520, nothing drawn below y=1520; current line starts around y=720
+    private const val LYRICS_TOP_Y = 390f
+    private const val LYRICS_BOTTOM_Y = 1520f
+    const val ANCHOR_Y = 720f
+
+    // Soft fade band at the top and bottom edges of the lyrics area (lines are never cut in half)
+    private const val EDGE_FADE_ZONE_PX = 96f
+
     // Exact requested font sizes
-    private const val CURRENT_TEXT_SIZE = 84f
-    private const val SECONDARY_TEXT_SIZE = 58f
-    private const val TRANSLATION_TEXT_SIZE = 44f
+    private const val CURRENT_TEXT_SIZE = 76f
+    private const val SECONDARY_TEXT_SIZE = 54f
+    private const val TRANSLATION_TEXT_SIZE = 42f
     private const val TITLE_TEXT_SIZE = 40f
     private const val ARTIST_TEXT_SIZE = 32f
 
@@ -97,10 +98,10 @@ object LyricVideoRenderer {
     const val LETTER_SPACING_CURRENT = -0.02f
 
     // Vertical spacing between measured wrapped lyric blocks
-    private const val GAP_ABOVE_CURRENT = 42f
-    private const val GAP_PAST_PX = 34f
-    private const val GAP_BELOW_CURRENT = 42f
-    private const val GAP_COMING_PX = 34f
+    private const val GAP_ABOVE_CURRENT = 36f
+    private const val GAP_PAST_PX = 28f
+    private const val GAP_BELOW_CURRENT = 38f
+    private const val GAP_COMING_PX = 30f
     private const val GAP_SUB_PX = 12f
 
     const val TRANSITION_MS = 350f
@@ -115,9 +116,10 @@ object LyricVideoRenderer {
     private const val ALPHA_PAST_1 = 0.30f
     private const val ALPHA_PAST_2 = 0.18f
     private const val ALPHA_COMING_1 = 0.55f
-    private const val ALPHA_COMING_2 = 0.45f
-    private const val ALPHA_COMING_3 = 0.35f
-    private const val ALPHA_COMING_4 = 0.28f
+    private const val ALPHA_COMING_2 = 0.47f
+    private const val ALPHA_COMING_3 = 0.39f
+    private const val ALPHA_COMING_4 = 0.32f
+    private const val ALPHA_COMING_5 = 0.26f
     private const val ALPHA_TITLE = 1.0f
     private const val ALPHA_ARTIST = 0.60f
 
@@ -199,18 +201,18 @@ object LyricVideoRenderer {
         songTimeMs: Long,
         paints: Paints
     ) {
-        // Pure black 1080x1920 background (top 200px and bottom 420px always remain empty)
+        // Pure black 1080x1920 background; nothing is ever drawn below y=1520
         canvas.drawColor(Color.BLACK)
 
-        // Small song title + artist block starting at y=1380, shown for the whole video
+        // Title and artist at top left starting at y=240, shown for the whole video
         drawTitleAndArtist(canvas, spec, paints)
 
         val lyrics = spec.lyrics
         if (lyrics.isEmpty()) return
 
-        // Clip lyrics strictly to y=220..1330, never touching top 200px or title/bottom 420px
+        // Clip lyrics strictly to y=390..1520 and x=0..RIGHT_EDGE_X
         canvas.save()
-        canvas.clipRect(0f, LYRICS_TOP_Y.coerceAtLeast(TOP_SAFE_EMPTY_Y), CANVAS_WIDTH.toFloat(), LYRICS_BOTTOM_Y)
+        canvas.clipRect(0f, LYRICS_TOP_Y, RIGHT_EDGE_X, LYRICS_BOTTOM_Y)
 
         val gap = findQualifyingGap(lyrics, spec.trimStartMs, songTimeMs)
         if (gap != null) {
@@ -266,7 +268,7 @@ object LyricVideoRenderer {
             }
         } else null
 
-        // Up to 4 coming lines below
+        // Up to 5 coming lines below
         val next1 = lyrics.getOrNull(activeIndex + 1)?.let {
             buildFittedLayout(primaryText(it, spec.displayMode), paints.secondaryPaint, 6f, MIN_SECONDARY_TEXT_SIZE)
         }
@@ -277,6 +279,9 @@ object LyricVideoRenderer {
             buildFittedLayout(primaryText(it, spec.displayMode), paints.secondaryPaint, 6f, MIN_SECONDARY_TEXT_SIZE)
         }
         val next4 = lyrics.getOrNull(activeIndex + 4)?.let {
+            buildFittedLayout(primaryText(it, spec.displayMode), paints.secondaryPaint, 6f, MIN_SECONDARY_TEXT_SIZE)
+        }
+        val next5 = lyrics.getOrNull(activeIndex + 5)?.let {
             buildFittedLayout(primaryText(it, spec.displayMode), paints.secondaryPaint, 6f, MIN_SECONDARY_TEXT_SIZE)
         }
 
@@ -298,9 +303,12 @@ object LyricVideoRenderer {
         val targetNext4Top = if (next3 != null && targetNext3Top != null) {
             targetNext3Top + next3.layout.height + GAP_COMING_PX
         } else null
+        val targetNext5Top = if (next4 != null && targetNext4Top != null) {
+            targetNext4Top + next4.layout.height + GAP_COMING_PX
+        } else null
 
         val stepDistance = if (prev1 != null && targetPrev1Top != null) {
-            (targetCurrTop - targetPrev1Top).coerceIn(84f, 260f)
+            (targetCurrTop - targetPrev1Top).coerceIn(76f, 240f)
         } else {
             0f
         }
@@ -309,58 +317,79 @@ object LyricVideoRenderer {
         // Draw past lines above (30%, 18%) + exiting prev3 fading smoothly to 0%
         if (prev3 != null && targetPrev3Top != null) {
             val y = targetPrev3Top + glideOffsetY
-            val alpha = lerp(ALPHA_PAST_2, 0f, eased) * verticalEdgeFade(y, prev3.layout.height)
-            drawFitted(canvas, prev3, y, alpha)
+            val alpha = lerp(ALPHA_PAST_2, 0f, eased) * softEdgeFade(y, prev3.layout.height)
+            drawWholeLyricLine(canvas, prev3, y, alpha)
         }
         if (prev2 != null && targetPrev2Top != null) {
             val y = targetPrev2Top + glideOffsetY
-            val alpha = lerp(ALPHA_PAST_1, ALPHA_PAST_2, eased) * verticalEdgeFade(y, prev2.layout.height)
-            drawFitted(canvas, prev2, y, alpha)
+            val alpha = lerp(ALPHA_PAST_1, ALPHA_PAST_2, eased) * softEdgeFade(y, prev2.layout.height)
+            drawWholeLyricLine(canvas, prev2, y, alpha)
         }
         if (prev1 != null && targetPrev1Top != null) {
             val y = targetPrev1Top + glideOffsetY
-            val alpha = lerp(ALPHA_CURRENT, ALPHA_PAST_1, eased) * verticalEdgeFade(y, prev1.layout.height)
-            drawFitted(canvas, prev1, y, alpha)
+            val alpha = lerp(ALPHA_CURRENT, ALPHA_PAST_1, eased) * softEdgeFade(y, prev1.layout.height)
+            drawWholeLyricLine(canvas, prev1, y, alpha)
         }
 
-        // Draw current active line (white, 84px, weight 800, -0.02em) gliding upward into y=620
+        // Draw current active line (white, 76px, weight 800, -0.02em) gliding upward into y=720
         run {
             val y = targetCurrTop + glideOffsetY
             val alpha = lerp(ALPHA_COMING_1, ALPHA_CURRENT, eased)
-            val subtleScale = lerp(0.90f, 1.0f, eased)
-            canvas.save()
-            canvas.translate(LEFT_MARGIN, y)
-            canvas.scale(subtleScale, subtleScale, 0f, 0f)
-            currFitted.paint.alpha = alphaByte(alpha)
-            currFitted.layout.draw(canvas)
-            if (currSubFitted != null) {
-                canvas.translate(0f, currFitted.layout.height + GAP_SUB_PX)
-                currSubFitted.paint.alpha = alphaByte(alpha * 0.90f)
-                currSubFitted.layout.draw(canvas)
+            val subtleScale = lerp(0.92f, 1.0f, eased)
+            val scaledBottom = y + currBlockHeight * subtleScale
+            if (scaledBottom <= LYRICS_BOTTOM_Y && y >= LYRICS_TOP_Y) {
+                canvas.save()
+                canvas.translate(LEFT_MARGIN, y)
+                canvas.scale(subtleScale, subtleScale, 0f, 0f)
+                currFitted.paint.alpha = alphaByte(alpha)
+                currFitted.layout.draw(canvas)
+                if (currSubFitted != null) {
+                    canvas.translate(0f, currFitted.layout.height + GAP_SUB_PX)
+                    currSubFitted.paint.alpha = alphaByte(alpha * 0.90f)
+                    currSubFitted.layout.draw(canvas)
+                }
+                canvas.restore()
+            } else {
+                // Keep current line fully visible inside bounds even if extremely tall
+                val safeY = min(y, (LYRICS_BOTTOM_Y - currBlockHeight).coerceAtLeast(LYRICS_TOP_Y))
+                canvas.save()
+                canvas.translate(LEFT_MARGIN, safeY)
+                currFitted.paint.alpha = alphaByte(alpha)
+                currFitted.layout.draw(canvas)
+                if (currSubFitted != null && safeY + currFitted.layout.height + GAP_SUB_PX + currSubFitted.layout.height <= LYRICS_BOTTOM_Y) {
+                    canvas.translate(0f, currFitted.layout.height + GAP_SUB_PX)
+                    currSubFitted.paint.alpha = alphaByte(alpha * 0.90f)
+                    currSubFitted.layout.draw(canvas)
+                }
+                canvas.restore()
             }
-            canvas.restore()
         }
 
-        // Draw coming lines below (55%, 45%, 35%, 28%)
+        // Draw up to 5 coming lines below (55%, 47%, 39%, 32%, 26%); only draw if all rows fit
         if (next1 != null) {
             val y = targetNext1Top + glideOffsetY
-            val alpha = lerp(ALPHA_COMING_2, ALPHA_COMING_1, eased) * verticalEdgeFade(y, next1.layout.height)
-            drawFitted(canvas, next1, y, alpha)
+            val alpha = lerp(ALPHA_COMING_2, ALPHA_COMING_1, eased) * softEdgeFade(y, next1.layout.height)
+            drawWholeLyricLine(canvas, next1, y, alpha)
         }
         if (next2 != null && targetNext2Top != null) {
             val y = targetNext2Top + glideOffsetY
-            val alpha = lerp(ALPHA_COMING_3, ALPHA_COMING_2, eased) * verticalEdgeFade(y, next2.layout.height)
-            drawFitted(canvas, next2, y, alpha)
+            val alpha = lerp(ALPHA_COMING_3, ALPHA_COMING_2, eased) * softEdgeFade(y, next2.layout.height)
+            drawWholeLyricLine(canvas, next2, y, alpha)
         }
         if (next3 != null && targetNext3Top != null) {
             val y = targetNext3Top + glideOffsetY
-            val alpha = lerp(ALPHA_COMING_4, ALPHA_COMING_3, eased) * verticalEdgeFade(y, next3.layout.height)
-            drawFitted(canvas, next3, y, alpha)
+            val alpha = lerp(ALPHA_COMING_4, ALPHA_COMING_3, eased) * softEdgeFade(y, next3.layout.height)
+            drawWholeLyricLine(canvas, next3, y, alpha)
         }
         if (next4 != null && targetNext4Top != null) {
             val y = targetNext4Top + glideOffsetY
-            val alpha = lerp(0f, ALPHA_COMING_4, eased) * verticalEdgeFade(y, next4.layout.height)
-            drawFitted(canvas, next4, y, alpha)
+            val alpha = lerp(ALPHA_COMING_5, ALPHA_COMING_4, eased) * softEdgeFade(y, next4.layout.height)
+            drawWholeLyricLine(canvas, next4, y, alpha)
+        }
+        if (next5 != null && targetNext5Top != null) {
+            val y = targetNext5Top + glideOffsetY
+            val alpha = lerp(0f, ALPHA_COMING_5, eased) * softEdgeFade(y, next5.layout.height)
+            drawWholeLyricLine(canvas, next5, y, alpha)
         }
 
         canvas.restore()
@@ -374,17 +403,19 @@ object LyricVideoRenderer {
         if (spec.title.isBlank() && spec.artist.isBlank()) return
 
         canvas.save()
-        canvas.clipRect(0f, TITLE_TOP_Y, CANVAS_WIDTH.toFloat(), BOTTOM_SAFE_Y)
+        canvas.clipRect(0f, TITLE_TOP_Y, RIGHT_EDGE_X, LYRICS_TOP_Y - 8f)
 
         var y = TITLE_TOP_Y
         if (spec.title.isNotBlank()) {
             val titleLayout = buildSingleLineLayout(spec.title.trim(), paints.titlePaint)
-            drawTextLayout(canvas, titleLayout, paints.titlePaint, y, ALPHA_TITLE)
+            drawUnclippedText(canvas, titleLayout, paints.titlePaint, y, ALPHA_TITLE)
             y += titleLayout.height + TITLE_ARTIST_GAP_PX
         }
-        if (spec.artist.isNotBlank() && y < BOTTOM_SAFE_Y - 12f) {
+        if (spec.artist.isNotBlank()) {
             val artistLayout = buildSingleLineLayout(spec.artist.trim(), paints.artistPaint)
-            drawTextLayout(canvas, artistLayout, paints.artistPaint, y, ALPHA_ARTIST)
+            if (y + artistLayout.height <= LYRICS_TOP_Y - 8f) {
+                drawUnclippedText(canvas, artistLayout, paints.artistPaint, y, ALPHA_ARTIST)
+            }
         }
 
         canvas.restore()
@@ -396,18 +427,24 @@ object LyricVideoRenderer {
         mode: LyricDisplayMode,
         paints: Paints
     ) {
-        val comingAlphas = floatArrayOf(ALPHA_COMING_1, ALPHA_COMING_2, ALPHA_COMING_3, ALPHA_COMING_4)
+        val comingAlphas = floatArrayOf(
+            ALPHA_COMING_1,
+            ALPHA_COMING_2,
+            ALPHA_COMING_3,
+            ALPHA_COMING_4,
+            ALPHA_COMING_5
+        )
         var y = ANCHOR_Y
-        for (i in 0 until min(4, lyrics.size)) {
+        for (i in 0 until min(5, lyrics.size)) {
             val fitted = buildFittedLayout(
                 text = primaryText(lyrics[i], mode),
                 basePaint = paints.secondaryPaint,
                 lineSpacingExtra = 6f,
                 minTextSize = MIN_SECONDARY_TEXT_SIZE
             )
-            if (y >= LYRICS_BOTTOM_Y - 12f) break
-            val alpha = comingAlphas[i] * verticalEdgeFade(y, fitted.layout.height)
-            drawFitted(canvas, fitted, y, alpha)
+            if (y + fitted.layout.height > LYRICS_BOTTOM_Y) break
+            val alpha = comingAlphas[i] * softEdgeFade(y, fitted.layout.height)
+            drawWholeLyricLine(canvas, fitted, y, alpha)
             y += fitted.layout.height + GAP_COMING_PX
         }
     }
@@ -437,7 +474,7 @@ object LyricVideoRenderer {
             canvas.drawCircle(cx, dotsY, DOT_RADIUS, paints.dotPaint)
         }
 
-        // Up to 2 past lines above the dots
+        // Up to 2 past lines above the dots; only draw if all rows fit completely inside LYRICS_TOP_Y
         var pastBottomY = dotsY - 56f
         val pastAlphas = floatArrayOf(ALPHA_PAST_1, ALPHA_PAST_2)
         for (offset in 0..1) {
@@ -449,26 +486,32 @@ object LyricVideoRenderer {
                 minTextSize = MIN_SECONDARY_TEXT_SIZE
             )
             val topY = pastBottomY - fitted.layout.height
-            if (topY + fitted.layout.height <= LYRICS_TOP_Y) break
-            val alpha = pastAlphas[offset] * verticalEdgeFade(topY, fitted.layout.height)
-            drawFitted(canvas, fitted, topY, alpha)
+            if (topY < LYRICS_TOP_Y) break
+            val alpha = pastAlphas[offset] * softEdgeFade(topY, fitted.layout.height)
+            drawWholeLyricLine(canvas, fitted, topY, alpha)
             pastBottomY = topY - GAP_PAST_PX
         }
 
-        // Up to 4 coming lines below the dots
+        // Up to 5 coming lines below the dots; only draw if all rows fit completely inside LYRICS_BOTTOM_Y
         var nextTopY = dotsY + 60f
-        val comingAlphas = floatArrayOf(ALPHA_COMING_1, ALPHA_COMING_2, ALPHA_COMING_3, ALPHA_COMING_4)
-        for (offset in 0..3) {
+        val comingAlphas = floatArrayOf(
+            ALPHA_COMING_1,
+            ALPHA_COMING_2,
+            ALPHA_COMING_3,
+            ALPHA_COMING_4,
+            ALPHA_COMING_5
+        )
+        for (offset in 0..4) {
             val line = lyrics.getOrNull(gap.nextIndex + offset) ?: break
-            if (nextTopY >= LYRICS_BOTTOM_Y - 12f) break
             val fitted = buildFittedLayout(
                 text = primaryText(line, mode),
                 basePaint = paints.secondaryPaint,
                 lineSpacingExtra = 6f,
                 minTextSize = MIN_SECONDARY_TEXT_SIZE
             )
-            val alpha = comingAlphas[offset] * verticalEdgeFade(nextTopY, fitted.layout.height)
-            drawFitted(canvas, fitted, nextTopY, alpha)
+            if (nextTopY + fitted.layout.height > LYRICS_BOTTOM_Y) break
+            val alpha = comingAlphas[offset] * softEdgeFade(nextTopY, fitted.layout.height)
+            drawWholeLyricLine(canvas, fitted, nextTopY, alpha)
             nextTopY += fitted.layout.height + GAP_COMING_PX
         }
     }
@@ -552,11 +595,17 @@ object LyricVideoRenderer {
             .build()
     }
 
-    private fun drawFitted(canvas: Canvas, fitted: FittedLayout, y: Float, alpha: Float) {
-        drawTextLayout(canvas, fitted.layout, fitted.paint, y, alpha)
+    /**
+     * Draws a lyric line ONLY if every single wrapped row fits completely within
+     * [LYRICS_TOP_Y, LYRICS_BOTTOM_Y], preventing lines from ever being cut in half.
+     */
+    private fun drawWholeLyricLine(canvas: Canvas, fitted: FittedLayout, y: Float, alpha: Float) {
+        if (alpha <= 0.01f) return
+        if (y < LYRICS_TOP_Y || y + fitted.layout.height > LYRICS_BOTTOM_Y) return
+        drawUnclippedText(canvas, fitted.layout, fitted.paint, y, alpha)
     }
 
-    private fun drawTextLayout(
+    private fun drawUnclippedText(
         canvas: Canvas,
         layout: StaticLayout,
         paint: TextPaint,
@@ -564,8 +613,6 @@ object LyricVideoRenderer {
         alpha: Float
     ) {
         if (alpha <= 0.01f) return
-        if (y >= LYRICS_BOTTOM_Y && y < TITLE_TOP_Y) return
-        if (y + layout.height <= LYRICS_TOP_Y) return
         paint.alpha = alphaByte(alpha)
         canvas.save()
         canvas.translate(LEFT_MARGIN, y)
@@ -573,18 +620,15 @@ object LyricVideoRenderer {
         canvas.restore()
     }
 
-    private fun verticalEdgeFade(topY: Float, height: Int): Float {
+    /**
+     * Returns 0 if any row crosses the top or bottom lyrics boundary, and softly fades lines
+     * in and out over EDGE_FADE_ZONE_PX inside [LYRICS_TOP_Y, LYRICS_BOTTOM_Y].
+     */
+    private fun softEdgeFade(topY: Float, height: Int): Float {
         val bottomY = topY + height
-        val topFade = when {
-            topY >= LYRICS_TOP_Y -> 1f
-            bottomY <= LYRICS_TOP_Y -> 0f
-            else -> ((bottomY - LYRICS_TOP_Y) / max(1f, height.toFloat())).coerceIn(0f, 1f)
-        }
-        val bottomFade = when {
-            bottomY <= LYRICS_BOTTOM_Y -> 1f
-            topY >= LYRICS_BOTTOM_Y -> 0f
-            else -> ((LYRICS_BOTTOM_Y - topY) / max(1f, height.toFloat())).coerceIn(0f, 1f)
-        }
+        if (topY < LYRICS_TOP_Y || bottomY > LYRICS_BOTTOM_Y) return 0f
+        val topFade = ((topY - LYRICS_TOP_Y) / EDGE_FADE_ZONE_PX).coerceIn(0f, 1f)
+        val bottomFade = ((LYRICS_BOTTOM_Y - bottomY) / EDGE_FADE_ZONE_PX).coerceIn(0f, 1f)
         return min(topFade, bottomFade)
     }
 

@@ -131,4 +131,34 @@ class LyricAlignmentTest {
             assertTrue(words[i].endMs >= words[i].startMs)
         }
     }
+
+    @Test
+    fun alignWordsToLinesPreservesExactSpellingAndFlagsUnmatchedLines() {
+        val pasted = """
+            We walk under goldn lights!
+            Totally unmatched phantom chorus
+            And sing thru the night
+        """.trimIndent()
+
+        val result = LyricAlignment.alignWordsToLines(
+            rawWordsText = pasted,
+            heardWords = sampleWords,
+            durationMs = 6000L
+        )
+
+        assertEquals(3, result.size)
+        assertEquals("We walk under goldn lights!", result[0].originalText)
+        assertEquals(1000L, result[0].startMs)
+        assertEquals(2600L, result[0].endMs)
+        assertEquals(false, result[0].needsCheck)
+
+        assertEquals("Totally unmatched phantom chorus", result[1].originalText)
+        assertEquals(true, result[1].needsCheck)
+        assertTrue(result[1].startMs >= result[0].startMs)
+
+        assertEquals("And sing thru the night", result[2].originalText)
+        assertEquals(3100L, result[2].startMs)
+        assertEquals(4600L, result[2].endMs)
+        assertEquals(false, result[2].needsCheck)
+    }
 }

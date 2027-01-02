@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
@@ -79,10 +80,13 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.LyricDisplayMode
 import com.example.data.LyricLine
+import com.example.data.PendingRememberCorrection
+import com.example.data.SimilarChangeSuggestion
 import com.example.data.TimingEditTarget
 import com.example.data.VideoProject
 import com.example.data.formatTime
 import com.example.data.formatTimeTenths
+import com.example.ui.PasteLyricsResult
 import com.example.ui.RegroupBannerState
 import com.example.ui.TranslationBannerState
 import com.example.ui.components.FloatingCircleIconButton
@@ -131,6 +135,18 @@ fun FixLyricsScreen(
     onExitMultiSelect: () -> Unit,
     onToggleLineSelection: (String) -> Unit,
     onJoinSelectedLines: () -> Int,
+    onPasteCorrectLyrics: (String) -> PasteLyricsResult,
+    similarSuggestion: SimilarChangeSuggestion?,
+    isSimilarReviewOpen: Boolean,
+    onOpenSimilarReview: () -> Unit,
+    onCloseSimilarReview: () -> Unit,
+    onDismissSimilarSuggestion: () -> Unit,
+    onApplySimilarMatches: (Set<String>) -> Int,
+    onApplyWordingToSelected: (String) -> Int,
+    onPlayTimeRange: (Long, Long) -> Unit,
+    pendingRememberCorrection: PendingRememberCorrection?,
+    onAcceptRememberCorrection: () -> Unit,
+    onDismissRememberCorrection: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
     onDisplayModeChange: (LyricDisplayMode) -> Unit,
@@ -173,6 +189,8 @@ fun FixLyricsScreen(
     var toastOfferUndo by remember { mutableStateOf(false) }
     var toastSeq by remember { mutableLongStateOf(0L) }
     var showSavedBadge by remember { mutableStateOf(false) }
+    var showPasteCorrectDialog by remember { mutableStateOf(false) }
+    var showUseWordingDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(saveCount) {
         if (saveCount > 0) {
@@ -202,6 +220,12 @@ fun FixLyricsScreen(
     val addedLabel = stringResource(R.string.fix_added_toast)
     val undoneLabel = stringResource(R.string.fix_undone_toast)
     val joinedManyFormat = stringResource(R.string.fix_joined_many_toast)
+    val pastedFormat = stringResource(R.string.fix_pasted_toast)
+    val pastedCheckFormat = stringResource(R.string.fix_pasted_check_toast)
+    val similarAppliedOne = stringResource(R.string.fix_similar_applied_one)
+    val similarAppliedManyFormat = stringResource(R.string.fix_similar_applied_many)
+    val wordingUpdatedFormat = stringResource(R.string.fix_wording_updated_toast)
+    val rememberSavedLabel = stringResource(R.string.fix_remember_saved_toast)
 
     LaunchedEffect(regroupFeedback?.first) {
         val feedback = regroupFeedback ?: return@LaunchedEffect
@@ -212,8 +236,12 @@ fun FixLyricsScreen(
     val selectedIndices = remember(project.lyrics, selectedLineIds) {
         project.lyrics.indices.filter { project.lyrics[it].id in selectedLineIds }
     }
+    val selectedLines = remember(project.lyrics, selectedIndices) {
+        selectedIndices.map { project.lyrics[it] }
+    }
     val canJoinSelected = selectedIndices.size >= 2 &&
         selectedIndices.zipWithNext().all { (a, b) -> b == a + 1 }
+    val canUseWording = selectedIndices.size >= 2
 
     val listState = rememberLazyListState()
     LaunchedEffect(activeIndex) {
@@ -515,6 +543,106 @@ fun FixLyricsScreen(
                     }
                 }
 
+                // Always-reachable Paste correct lyrics button (48dp touch target, slim pill)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { showPasteCorrectDialog = true }
+                        .testTag("fix_paste_correct_button")
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = LyricAccentSoft,
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentPaste,
+                                contentDescription = null,
+                                tint = LyricAccent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.fix_paste_correct),
+                                style = LyricTextStyles.smallMedium.copy(
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp
+                                ),
+                                color = LyricAccent,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = pendingRememberCorrection != null) {
+                    val pending = pendingRememberCorrection
+                    if (pending != null) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = LyricAccentSoft,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .testTag("fix_remember_correction_bar")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.fix_remember_title),
+                                        style = LyricTextStyles.smallMedium.copy(fontSize = 12.sp),
+                                        color = LyricTextPrimary
+                                    )
+                                    Text(
+                                        text = "\"${pending.heardText}\" → \"${pending.correctText}\"",
+                                        style = LyricTextStyles.smallRegular.copy(fontSize = 11.5.sp),
+                                        color = LyricTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        onAcceptRememberCorrection()
+                                        showToast(rememberSavedLabel, offerUndo = false)
+                                    },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = LyricAccent),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("fix_remember_save_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.fix_remember_save),
+                                        style = LyricTextStyles.smallMedium
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onDismissRememberCorrection,
+                                    colors = ButtonDefaults.textButtonColors(contentColor = LyricTextSecondary),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("fix_remember_no_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.fix_remember_no),
+                                        style = LyricTextStyles.smallMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 when (regroupBanner) {
                     RegroupBannerState.Idle -> Unit
                     is RegroupBannerState.Working -> {
@@ -773,7 +901,13 @@ fun FixLyricsScreen(
                 LazyColumn(
                     state = listState,
                     verticalArrangement = Arrangement.spacedBy(7.dp),
-                    contentPadding = PaddingValues(bottom = if (isMultiSelectMode) 96.dp else 24.dp),
+                    contentPadding = PaddingValues(
+                        bottom = when {
+                            isMultiSelectMode -> 132.dp
+                            similarSuggestion != null -> 88.dp
+                            else -> 24.dp
+                        }
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -864,7 +998,7 @@ fun FixLyricsScreen(
             }
         }
 
-        // Multi-select bottom action bar for joining contiguous lines in one tap
+        // Multi-select bottom action bar for Use this wording (any 2+) and Join lines (adjacent 2+)
         AnimatedVisibility(
             visible = isMultiSelectMode,
             enter = fadeIn() + slideInVertically { it / 2 },
@@ -876,78 +1010,185 @@ fun FixLyricsScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = LyricDarkButton,
                 shadowElevation = 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("fix_multiselect_bar")
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
+                        .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 8.dp)
                 ) {
-                    TextButton(
-                        onClick = onExitMultiSelect,
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White.copy(alpha = 0.85f)),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("fix_multiselect_cancel")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
+                        TextButton(
+                            onClick = onExitMultiSelect,
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White.copy(alpha = 0.85f)),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("fix_multiselect_cancel")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.fix_cancel),
+                                style = LyricTextStyles.smallMedium
+                            )
+                        }
+                        val statusText = when {
+                            selectedIndices.isEmpty() -> stringResource(R.string.fix_select_lines_hint)
+                            selectedIndices.size == 1 -> stringResource(R.string.fix_selected_count, 1)
+                            else -> stringResource(R.string.fix_selected_count, selectedIndices.size)
+                        }
                         Text(
-                            text = stringResource(R.string.fix_cancel),
-                            style = LyricTextStyles.smallMedium
+                            text = statusText,
+                            style = LyricTextStyles.smallMedium.copy(fontSize = 12.sp),
+                            color = Color.White,
+                            textAlign = TextAlign.End,
+                            maxLines = 1,
+                            modifier = Modifier.padding(end = 8.dp)
                         )
                     }
 
-                    val statusText = when {
-                        selectedIndices.isEmpty() -> stringResource(R.string.fix_select_hint)
-                        selectedIndices.size == 1 -> stringResource(R.string.fix_selected_count, 1)
-                        !canJoinSelected -> stringResource(R.string.fix_select_adjacent_hint)
-                        else -> stringResource(R.string.fix_selected_count, selectedIndices.size)
-                    }
-                    Text(
-                        text = statusText,
-                        style = LyricTextStyles.smallMedium.copy(fontSize = 12.sp),
-                        color = if (selectedIndices.size >= 2 && !canJoinSelected) Color(0xFFFFD60A) else Color.White,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp)
-                    )
-
-                    Surface(
-                        onClick = {
-                            if (canJoinSelected) {
-                                val joinedCount = onJoinSelectedLines()
-                                if (joinedCount >= 2) {
-                                    showToast(
-                                        String.format(java.util.Locale.getDefault(), joinedManyFormat, joinedCount),
-                                        offerUndo = true
-                                    )
-                                }
-                            }
-                        },
-                        enabled = canJoinSelected,
-                        shape = RoundedCornerShape(50),
-                        color = if (canJoinSelected) LyricAccent else Color.White.copy(alpha = 0.14f),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("fix_join_selected_button")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
+                        Surface(
+                            onClick = { if (canUseWording) showUseWordingDialog = true },
+                            enabled = canUseWording,
+                            shape = RoundedCornerShape(50),
+                            color = if (canUseWording) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("fix_use_wording_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.fix_use_wording),
+                                    style = LyricTextStyles.smallMedium.copy(fontSize = 12.5.sp),
+                                    color = if (canUseWording) Color.White else Color.White.copy(alpha = 0.4f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                if (canJoinSelected) {
+                                    val joinedCount = onJoinSelectedLines()
+                                    if (joinedCount >= 2) {
+                                        showToast(
+                                            String.format(java.util.Locale.getDefault(), joinedManyFormat, joinedCount),
+                                            offerUndo = true
+                                        )
+                                    }
+                                }
+                            },
+                            enabled = canJoinSelected,
+                            shape = RoundedCornerShape(50),
+                            color = if (canJoinSelected) LyricAccent else Color.White.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("fix_join_selected_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.fix_join_lines),
+                                    style = LyricTextStyles.smallMedium.copy(fontSize = 12.5.sp),
+                                    color = if (canJoinSelected) Color.White else Color.White.copy(alpha = 0.4f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Non-interrupting bottom bar when similar lines are found elsewhere in the song
+        AnimatedVisibility(
+            visible = similarSuggestion != null && !isMultiSelectMode,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .widthIn(max = 680.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            val suggestion = similarSuggestion
+            if (suggestion != null) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = LyricDarkButton,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("fix_similar_bar")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                    ) {
+                        Text(
+                            text = suggestion.summaryText,
+                            style = LyricTextStyles.smallMedium.copy(fontSize = 13.sp),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            onClick = onOpenSimilarReview,
+                            shape = RoundedCornerShape(50),
+                            color = LyricAccent,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("fix_similar_review_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.fix_similar_review),
+                                    style = LyricTextStyles.smallMedium.copy(fontSize = 12.5.sp),
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onDismissSimilarSuggestion)
+                                .testTag("fix_similar_dismiss_button")
                         ) {
-                            Text(
-                                text = stringResource(R.string.fix_join_lines),
-                                style = LyricTextStyles.smallMedium.copy(fontSize = 12.5.sp),
-                                color = if (canJoinSelected) Color.White else Color.White.copy(alpha = 0.45f),
-                                maxLines = 1
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.fix_similar_dismiss_cd),
+                                tint = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -955,14 +1196,18 @@ fun FixLyricsScreen(
             }
         }
 
-        // Transient bottom feedback pill with quick Undo
+        // Transient bottom feedback pill with quick Undo (floats above similar bar if visible)
         AnimatedVisibility(
             visible = toastMessage != null && !isMultiSelectMode,
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 20.dp, vertical = 18.dp)
+                .padding(
+                    start = 20.dp,
+                    end = 20.dp,
+                    bottom = if (similarSuggestion != null) 78.dp else 18.dp
+                )
         ) {
             Surface(
                 shape = CircleShape,
@@ -1087,6 +1332,72 @@ fun FixLyricsScreen(
                 }
             )
         }
+    }
+
+    // Paste correct lyrics modal (matches saved heard words locally without re-uploading)
+    if (showPasteCorrectDialog) {
+        PasteCorrectLyricsDialog(
+            onDismiss = { showPasteCorrectDialog = false },
+            onSubmit = { rawText ->
+                showPasteCorrectDialog = false
+                val result = onPasteCorrectLyrics(rawText)
+                if (result.totalLines > 0) {
+                    val message = if (result.needsCheckCount > 0) {
+                        String.format(
+                            java.util.Locale.getDefault(),
+                            pastedCheckFormat,
+                            result.totalLines,
+                            result.needsCheckCount
+                        )
+                    } else {
+                        String.format(
+                            java.util.Locale.getDefault(),
+                            pastedFormat,
+                            result.totalLines
+                        )
+                    }
+                    showToast(message, offerUndo = true)
+                }
+            }
+        )
+    }
+
+    // Review similar lines modal (nothing changes until user taps Apply selected)
+    if (isSimilarReviewOpen && similarSuggestion != null) {
+        SimilarLinesReviewDialog(
+            suggestion = similarSuggestion,
+            onDismiss = onCloseSimilarReview,
+            onPlayRange = onPlayTimeRange,
+            onApplySelected = { chosenIds ->
+                val count = onApplySimilarMatches(chosenIds)
+                if (count > 0) {
+                    val msg = if (count == 1) {
+                        similarAppliedOne
+                    } else {
+                        String.format(java.util.Locale.getDefault(), similarAppliedManyFormat, count)
+                    }
+                    showToast(msg, offerUndo = true)
+                }
+            }
+        )
+    }
+
+    // Multi-select "Use this wording" modal (keeps every selected line's own timing)
+    if (showUseWordingDialog && selectedLines.size >= 2) {
+        UseThisWordingDialog(
+            selectedLines = selectedLines,
+            onDismiss = { showUseWordingDialog = false },
+            onApply = { chosenText ->
+                showUseWordingDialog = false
+                val count = onApplyWordingToSelected(chosenText)
+                if (count > 0) {
+                    showToast(
+                        String.format(java.util.Locale.getDefault(), wordingUpdatedFormat, count),
+                        offerUndo = true
+                    )
+                }
+            }
+        )
     }
 }
 
